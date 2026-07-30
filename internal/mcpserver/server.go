@@ -54,7 +54,7 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name: "miranda_sandbox_code_execution",
+		Name: "execute_code",
 		Description: "Execute a short bash or python program in an isolated, " +
 			"network-disabled sandbox container and return its stdout, stderr, " +
 			"and exit code. Use this for calculations, data processing, or " +

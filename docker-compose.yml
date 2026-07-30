@@ -1,0 +1,16 @@
+# Builds the sandbox *runtime* image only — this is never `docker compose
+# up`'d. The code-execution-sandbox server itself runs host-native (see
+# CLAUDE.md for why: mounting docker.sock into its own container would give
+# it root-equivalent host access, defeating the point of a sandbox). Every
+# execute_code call runs `docker run` directly (internal/sandbox/argv.go)
+# against the image this builds, spawning and tearing down a fresh
+# container per call rather than reusing a long-lived one.
+#
+# Build/rebuild the image with:
+#   docker compose build sandbox
+services:
+  sandbox:
+    build:
+      context: .
+      dockerfile: docker/sandbox.Dockerfile
+    image: code-execution-sandbox-runtime:latest

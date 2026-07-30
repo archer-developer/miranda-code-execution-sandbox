@@ -1,0 +1,36 @@
+# Every field here has a built-in default (see internal/config.Default()),
+# so you only need to override what differs. Copy this file to
+# config/config.yaml and edit as needed — config.yaml is gitignored.
+#
+# The auth token itself is never put in this file: auth_token_env below
+# names an environment variable to read it from at startup (see .env.example).
+
+http_addr: ":8788"
+auth_token_env: "SANDBOX_MCP_TOKEN"
+
+sandbox:
+  # Docker image tag every execute_code call runs against — built from
+  # docker/sandbox.Dockerfile via `docker compose build sandbox`
+  # (see docker-compose.yml).
+  image: "code-execution-sandbox-runtime:latest"
+
+  # How many sandbox containers can run at once. Each container is itself
+  # resource-capped (see memory_limit/cpu_limit/pids_limit below), but this
+  # bounds total host resource usage across concurrent calls.
+  max_concurrent: 4
+
+  # Used when a call doesn't specify timeout_seconds. max_timeout_seconds is
+  # the hard ceiling every request is clamped to, regardless of what it asks
+  # for.
+  default_timeout_seconds: 10
+  max_timeout_seconds: 60
+
+  # Caps on submitted code size and each of captured stdout/stderr, in bytes.
+  max_code_bytes: 65536
+  max_output_bytes: 1048576
+
+  # Passed straight through to `docker run --memory/--cpus/--pids-limit` for
+  # every execution container.
+  memory_limit: "256m"
+  cpu_limit: "1"
+  pids_limit: 128

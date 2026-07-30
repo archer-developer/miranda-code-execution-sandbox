@@ -1,0 +1,7 @@
+/dist/
+/bin/
+/code-execution-sandbox
+*.test
+.env
+.DS_Store
+/config/*.yaml

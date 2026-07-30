@@ -85,7 +85,7 @@ func TestServer_ListTools(t *testing.T) {
 	res, err := session.ListTools(context.Background(), nil)
 	require.NoError(t, err)
 	require.Len(t, res.Tools, 1)
-	assert.Equal(t, "execute_code", res.Tools[0].Name)
+	assert.Equal(t, "miranda_sandbox_code_execution", res.Tools[0].Name)
 }
 
 func TestServer_CallTool_ValidCode(t *testing.T) {
@@ -98,7 +98,7 @@ func TestServer_CallTool_ValidCode(t *testing.T) {
 	require.NoError(t, err)
 
 	res, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
-		Name:      "execute_code",
+		Name:      "miranda_sandbox_code_execution",
 		Arguments: json.RawMessage(args),
 	})
 	require.NoError(t, err)
@@ -119,7 +119,7 @@ func TestServer_CallTool_InvalidLanguage_ReturnsToolError(t *testing.T) {
 	require.NoError(t, err)
 
 	res, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
-		Name:      "execute_code",
+		Name:      "miranda_sandbox_code_execution",
 		Arguments: json.RawMessage(args),
 	})
 	// The transport-level call succeeds; invalid input is a tool-level error
@@ -172,7 +172,7 @@ func TestServer_CallTool_RealDockerExecutor(t *testing.T) {
 	require.NoError(t, err)
 
 	res, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
-		Name:      "execute_code",
+		Name:      "miranda_sandbox_code_execution",
 		Arguments: json.RawMessage(args),
 	})
 	require.NoError(t, err)

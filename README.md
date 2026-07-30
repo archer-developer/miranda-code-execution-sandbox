@@ -1,6 +1,6 @@
 # code-execution-sandbox
 
-An MCP server that gives an LLM one tool, `execute_code`: run a short
+An MCP server that gives an LLM one tool, `miranda_sandbox_code_execution`: run a short
 bash or python program in an isolated, network-disabled Docker container and
 get back its stdout, stderr, and exit code. It's a standalone Go service —
 a sibling project to [Miranda](../miranda), not a package inside it — meant
@@ -35,7 +35,7 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o code-execution-sandbox-linux-a
 
 ### Building the sandbox runtime image
 
-Every `execute_code` call runs against a prebuilt image
+Every `miranda_sandbox_code_execution` call runs against a prebuilt image
 (`docker/sandbox.Dockerfile`), never a base image pulled at request time:
 
 ```bash

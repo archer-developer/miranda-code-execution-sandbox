@@ -54,6 +54,8 @@ func TestValidate_RejectsBadValues(t *testing.T) {
 		{"empty http_addr", func(c *Config) { c.HTTPAddr = "" }},
 		{"empty auth_token_env", func(c *Config) { c.AuthTokenEnv = "" }},
 		{"empty image", func(c *Config) { c.Sandbox.Image = "" }},
+		{"empty memory_limit", func(c *Config) { c.Sandbox.MemoryLimit = "" }},
+		{"empty cpu_limit", func(c *Config) { c.Sandbox.CPULimit = "" }},
 		{"zero max_concurrent", func(c *Config) { c.Sandbox.MaxConcurrent = 0 }},
 		{"zero default_timeout_seconds", func(c *Config) { c.Sandbox.DefaultTimeoutSeconds = 0 }},
 		{"max_timeout less than default", func(c *Config) {

@@ -113,6 +113,12 @@ func (c Config) validate() error {
 	if s.Image == "" {
 		return fmt.Errorf("config: sandbox.image must not be empty")
 	}
+	if s.MemoryLimit == "" {
+		return fmt.Errorf("config: sandbox.memory_limit must not be empty")
+	}
+	if s.CPULimit == "" {
+		return fmt.Errorf("config: sandbox.cpu_limit must not be empty")
+	}
 	if s.MaxConcurrent < 1 {
 		return fmt.Errorf("config: sandbox.max_concurrent must be at least 1")
 	}

@@ -76,9 +76,7 @@ func (r *Runner) Execute(ctx context.Context, req Request) (Result, error) {
 	go func() {
 		select {
 		case <-runCtx.Done():
-			killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer killCancel()
-			_ = exec.CommandContext(killCtx, "docker", killArgv(name)...).Run()
+			killContainer(name)
 		case <-done:
 		}
 	}()
@@ -116,6 +114,33 @@ func (r *Runner) Execute(ctx context.Context, req Request) (Result, error) {
 
 	result.ExitCode = 0
 	return result, nil
+}
+
+// killContainerRetryInterval is how often killContainer retries `docker
+// kill` while it keeps failing.
+const killContainerRetryInterval = 200 * time.Millisecond
+
+// killContainer force-stops the named container, retrying within a 5s
+// budget rather than issuing a single attempt: `docker run` creates and
+// starts a container asynchronously, so if the timeout fires in the brief
+// window before the container is actually in the "running" state,
+// `docker kill` fails with "is not running" — a single-shot attempt would
+// silently leave that container to run past its configured deadline
+// instead of being bounded by it, which defeats the point of the timeout.
+func killContainer(name string) {
+	killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer killCancel()
+
+	for {
+		if err := exec.CommandContext(killCtx, "docker", killArgv(name)...).Run(); err == nil {
+			return
+		}
+		select {
+		case <-killCtx.Done():
+			return
+		case <-time.After(killContainerRetryInterval):
+		}
+	}
 }
 
 // validateRequest is Runner's own defense-in-depth check: internal/mcpserver

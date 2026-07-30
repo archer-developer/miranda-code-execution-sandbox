@@ -7,7 +7,9 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -49,8 +51,11 @@ type ExecuteCodeOutput struct {
 // New builds the MCP server exposing execute_code, backed by executor (a
 // *sandbox.Runner in production, a fake in tests). cfg supplies the
 // request-shaping limits (default/max timeout, max code size) that toRequest
-// enforces before a call ever reaches executor.
-func New(executor sandbox.Executor, cfg config.SandboxConfig) *mcp.Server {
+// enforces before a call ever reaches executor. logger follows Miranda's
+// constructor convention (see e.g. internal/httpapi.NewServer): a nil logger
+// falls back to slog.Default() rather than requiring every caller, including
+// tests, to supply one.
+func New(executor sandbox.Executor, cfg config.SandboxConfig, logger *slog.Logger) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -61,20 +66,39 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig) *mcp.Server {
 			"anything more reliably done by actually running it than by " +
 			"reasoning about it. The sandbox has no network access, no access " +
 			"to any host filesystem, and nothing persists between calls.",
-	}, newHandler(executor, cfg))
+	}, newHandler(executor, cfg, logger))
 
 	return server
 }
 
-func newHandler(executor sandbox.Executor, cfg config.SandboxConfig) mcp.ToolHandlerFor[ExecuteCodeInput, ExecuteCodeOutput] {
+func newHandler(executor sandbox.Executor, cfg config.SandboxConfig, logger *slog.Logger) mcp.ToolHandlerFor[ExecuteCodeInput, ExecuteCodeOutput] {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in ExecuteCodeInput) (*mcp.CallToolResult, ExecuteCodeOutput, error) {
 		req, err := toRequest(in, cfg)
 		if err != nil {
 			return nil, ExecuteCodeOutput{}, err
 		}
 
+		// Debug-only, and deliberately logs the full code (not just its
+		// size) unlike Miranda's usual Debug-level convention of logging
+		// summarized fields — seeing exactly what a client ran is the whole
+		// point of turning this on, so truncating it here would defeat the
+		// purpose. It's gated behind logging.level=debug because it's too
+		// verbose (and too sensitive, if the sandbox is ever exposed beyond
+		// trusted MCP clients) to emit on every call at "info".
+		logger.Debug("execute_code: request",
+			"language", req.Language,
+			"timeout_seconds", req.TimeoutSeconds,
+			"code_bytes", len(req.Code),
+			"code", req.Code,
+		)
+
+		start := time.Now()
 		res, err := executor.Execute(ctx, req)
 		if err != nil {
+			logger.Debug("execute_code: response", "error", err, "duration_ms", time.Since(start).Milliseconds())
 			return nil, ExecuteCodeOutput{}, err
 		}
 
@@ -86,6 +110,13 @@ func newHandler(executor sandbox.Executor, cfg config.SandboxConfig) mcp.ToolHan
 			StdoutTruncated: res.StdoutTruncated,
 			StderrTruncated: res.StderrTruncated,
 		}
+		logger.Debug("execute_code: response",
+			"exit_code", out.ExitCode,
+			"timed_out", out.TimedOut,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"stdout_bytes", len(out.Stdout),
+			"stderr_bytes", len(out.Stderr),
+		)
 		result := &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: formatResult(out)}},
 		}

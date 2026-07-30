@@ -82,7 +82,7 @@ func TestToRequest_NegativeTimeoutFallsBackToDefault(t *testing.T) {
 
 func TestHandler_ValidCall_ReturnsStructuredAndTextOutput(t *testing.T) {
 	fake := &fakeExecutor{result: sandbox.Result{ExitCode: 0, Stdout: "hi\n"}}
-	handler := newHandler(fake, testConfig())
+	handler := newHandler(fake, testConfig(), nil)
 
 	result, out, err := handler(context.Background(), nil, ExecuteCodeInput{Language: "python", Code: "print('hi')"})
 	require.NoError(t, err)
@@ -98,7 +98,7 @@ func TestHandler_ValidCall_ReturnsStructuredAndTextOutput(t *testing.T) {
 
 func TestHandler_InvalidInput_NeverCallsExecutor(t *testing.T) {
 	fake := &fakeExecutor{}
-	handler := newHandler(fake, testConfig())
+	handler := newHandler(fake, testConfig(), nil)
 
 	_, _, err := handler(context.Background(), nil, ExecuteCodeInput{Language: "ruby", Code: "puts 1"})
 	assert.Error(t, err)
@@ -107,7 +107,7 @@ func TestHandler_InvalidInput_NeverCallsExecutor(t *testing.T) {
 
 func TestHandler_ExecutorError_Propagates(t *testing.T) {
 	fake := &fakeExecutor{err: errors.New("boom")}
-	handler := newHandler(fake, testConfig())
+	handler := newHandler(fake, testConfig(), nil)
 
 	_, _, err := handler(context.Background(), nil, ExecuteCodeInput{Language: "python", Code: "1"})
 	assert.Error(t, err)
@@ -133,6 +133,6 @@ func TestFormatResult_OmitsTruncationFlagsWhenNotTruncated(t *testing.T) {
 }
 
 func TestNew_BuildsServerWithoutPanicking(t *testing.T) {
-	server := New(&fakeExecutor{}, testConfig())
+	server := New(&fakeExecutor{}, testConfig(), nil)
 	assert.NotNil(t, server)
 }

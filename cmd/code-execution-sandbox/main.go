@@ -53,10 +53,31 @@ func main() {
 		os.Exit(1)
 	}
 
+	realLogger, err := buildLogger(cfg.Logging)
+	if err != nil {
+		logger.Error("fatal", "error", err)
+		os.Exit(1)
+	}
+	logger = realLogger
+
 	if err := run(cfg, logger); err != nil {
 		logger.Error("fatal", "error", err)
 		os.Exit(1)
 	}
+}
+
+// buildLogger replaces the bootstrap logger with one honoring
+// cfg.Logging.Level, same split as Miranda's cmd/miranda/main.go
+// setupLogging: a config-free bootstrap logger for the handful of messages
+// before config.Load, then the real one once the configured level is known.
+// slog.Level.UnmarshalText already accepts "debug"/"info"/"warn"/"error"
+// case-insensitively, so there's no need for custom parsing here.
+func buildLogger(cfg config.LoggingConfig) (*slog.Logger, error) {
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(cfg.Level)); err != nil {
+		return nil, fmt.Errorf("main: invalid logging.level %q: %w", cfg.Level, err)
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level})), nil
 }
 
 // run wires the configured components together and serves until the process
@@ -72,7 +93,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	}
 
 	runner := sandbox.NewRunner(cfg.Sandbox)
-	server := mcpserver.New(runner, cfg.Sandbox)
+	server := mcpserver.New(runner, cfg.Sandbox, logger)
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 
 	handler := httpserver.New(mcpHandler, token)

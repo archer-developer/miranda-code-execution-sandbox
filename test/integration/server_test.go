@@ -40,7 +40,7 @@ func (f *fakeExecutor) Execute(context.Context, sandbox.Request) (sandbox.Result
 // serves it over a real httptest.Server.
 func startTestServer(t *testing.T, executor sandbox.Executor, cfg config.SandboxConfig, token string) *httptest.Server {
 	t.Helper()
-	mcpSrv := mcpserver.New(executor, cfg)
+	mcpSrv := mcpserver.New(executor, cfg, nil)
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
 	handler := httpserver.New(mcpHandler, token)
 	srv := httptest.NewServer(handler)

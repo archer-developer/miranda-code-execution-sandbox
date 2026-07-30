@@ -17,6 +17,17 @@ type Config struct {
 	HTTPAddr     string        `yaml:"http_addr"`
 	AuthTokenEnv string        `yaml:"auth_token_env"`
 	Sandbox      SandboxConfig `yaml:"sandbox"`
+	Logging      LoggingConfig `yaml:"logging"`
+}
+
+// LoggingConfig controls the service's slog output, same as Miranda's
+// internal/config.LoggingConfig. Level is the minimum log level to emit
+// ("debug"|"info"|"warn"|"error"). Set to "debug" to log every incoming
+// execute_code request — language, timeout, and the full submitted code —
+// so you can see exactly what a client ran; that's too verbose to emit at
+// "info" on every call, which is why it's gated behind this flag.
+type LoggingConfig struct {
+	Level string `yaml:"level"`
 }
 
 // SandboxConfig controls how untrusted code is executed: the runtime image
@@ -64,6 +75,9 @@ func Default() Config {
 			MemoryLimit:           "256m",
 			CPULimit:              "1",
 			PidsLimit:             128,
+		},
+		Logging: LoggingConfig{
+			Level: "info",
 		},
 	}
 }

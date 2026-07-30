@@ -95,6 +95,8 @@ need to override what differs:
 ```yaml
 http_addr: ":8788"
 auth_token_env: "SANDBOX_MCP_TOKEN"
+logging:
+  level: "info"
 sandbox:
   image: "code-execution-sandbox-runtime:latest"
   max_concurrent: 4
@@ -112,6 +114,17 @@ names an environment variable to read it from at startup. For local
 development, copy `.env.example` to `.env` and fill it in (loaded via
 `internal/envfile`; a variable already set in the real environment always
 wins). The server refuses to start if that variable is unset or empty.
+
+### Debug logging
+
+Logs go to stdout as `log/slog` text output (same as Miranda), which lands
+in the journal under `systemd --user` — see `.claude/skills/deploy`. Set
+`logging.level: "debug"` to log every incoming `execute_code` call
+(language, timeout, and the full submitted code, not just its size) plus
+its result (exit code, duration, timed-out flag). This is deliberately more
+verbose than Miranda's usual debug-log convention of summarized fields —
+seeing exactly what a client ran is the point — so leave it at `"info"`
+unless you're actively diagnosing something.
 
 ## Wiring into Miranda
 

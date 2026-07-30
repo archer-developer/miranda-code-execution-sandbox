@@ -1,6 +1,7 @@
 /dist/
 /bin/
 /code-execution-sandbox
+/logs/
 *.test
 .env
 .DS_Store

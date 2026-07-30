@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -30,6 +31,13 @@ const (
 	dotEnvPath        = ".env"
 	defaultConfigPath = "config/config.yaml"
 	shutdownTimeout   = 10 * time.Second
+	// debugLogDir/debugLogFile hold the split-off debug-level log (see
+	// buildLogger) — a relative path so it lands under the app's own
+	// directory both in a local checkout and under systemd's
+	// WorkingDirectory on the server (scripts/deploy.sh), the same
+	// "app-folder-relative" convention config's default paths already use.
+	debugLogDir  = "logs"
+	debugLogFile = "debug.log"
 )
 
 func main() {
@@ -53,11 +61,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	realLogger, err := buildLogger(cfg.Logging)
+	realLogger, closeLogger, err := buildLogger(cfg.Logging)
 	if err != nil {
 		logger.Error("fatal", "error", err)
 		os.Exit(1)
 	}
+	defer closeLogger()
 	logger = realLogger
 
 	if err := run(cfg, logger); err != nil {
@@ -72,12 +81,75 @@ func main() {
 // before config.Load, then the real one once the configured level is known.
 // slog.Level.UnmarshalText already accepts "debug"/"info"/"warn"/"error"
 // case-insensitively, so there's no need for custom parsing here.
-func buildLogger(cfg config.LoggingConfig) (*slog.Logger, error) {
+//
+// Info-and-above always goes to stdout, which lands in the systemd journal
+// (see .claude/skills/deploy) — that's the operational log an admin tails
+// live. Debug records are routed to logs/debug.log instead of stdout: they
+// include the full submitted code on every execute_code call (see
+// mcpserver.newHandler), which would otherwise flood the journal and put
+// sensitive/verbose payloads somewhere every `journalctl` reader sees them.
+// The file is only opened when logging.level is actually "debug" — at
+// info/warn/error, no debug records can ever be enabled, so there's nothing
+// to route and creating an empty file every run would just be noise.
+// The returned close func closes that file and is a no-op when it was never
+// opened; callers should defer it.
+func buildLogger(cfg config.LoggingConfig) (*slog.Logger, func(), error) {
+	noop := func() {}
+
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(cfg.Level)); err != nil {
-		return nil, fmt.Errorf("main: invalid logging.level %q: %w", cfg.Level, err)
+		return nil, noop, fmt.Errorf("main: invalid logging.level %q: %w", cfg.Level, err)
 	}
-	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level})), nil
+
+	stdoutLevel := level
+	if stdoutLevel < slog.LevelInfo {
+		stdoutLevel = slog.LevelInfo
+	}
+	stdoutHandler := slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: stdoutLevel})
+
+	if level > slog.LevelDebug {
+		return slog.New(stdoutHandler), noop, nil
+	}
+
+	if err := os.MkdirAll(debugLogDir, 0o755); err != nil {
+		return nil, noop, fmt.Errorf("main: create debug log dir %s: %w", debugLogDir, err)
+	}
+	debugPath := filepath.Join(debugLogDir, debugLogFile)
+	debugWriter, err := os.OpenFile(debugPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, noop, fmt.Errorf("main: open debug log %s: %w", debugPath, err)
+	}
+	debugHandler := slog.NewTextHandler(debugWriter, &slog.HandlerOptions{Level: slog.LevelDebug})
+
+	handler := &levelSplitHandler{stdout: stdoutHandler, debugFile: debugHandler}
+	return slog.New(handler), func() { _ = debugWriter.Close() }, nil
+}
+
+// levelSplitHandler sends each record to exactly one of two handlers based
+// on its level: Debug records go to debugFile, everything else (Info and
+// above) goes to stdout. See buildLogger for why the split exists.
+type levelSplitHandler struct {
+	stdout    slog.Handler
+	debugFile slog.Handler
+}
+
+func (h *levelSplitHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.stdout.Enabled(ctx, level) || h.debugFile.Enabled(ctx, level)
+}
+
+func (h *levelSplitHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level < slog.LevelInfo {
+		return h.debugFile.Handle(ctx, r)
+	}
+	return h.stdout.Handle(ctx, r)
+}
+
+func (h *levelSplitHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &levelSplitHandler{stdout: h.stdout.WithAttrs(attrs), debugFile: h.debugFile.WithAttrs(attrs)}
+}
+
+func (h *levelSplitHandler) WithGroup(name string) slog.Handler {
+	return &levelSplitHandler{stdout: h.stdout.WithGroup(name), debugFile: h.debugFile.WithGroup(name)}
 }
 
 // run wires the configured components together and serves until the process

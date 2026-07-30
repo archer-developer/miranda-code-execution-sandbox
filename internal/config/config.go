@@ -24,8 +24,13 @@ type Config struct {
 // internal/config.LoggingConfig. Level is the minimum log level to emit
 // ("debug"|"info"|"warn"|"error"). Set to "debug" to log every incoming
 // execute_code request — language, timeout, and the full submitted code —
-// so you can see exactly what a client ran; that's too verbose to emit at
-// "info" on every call, which is why it's gated behind this flag.
+// so you can see exactly what a client ran; that's too verbose (and too
+// sensitive) to emit at "info" on every call, which is why it's gated
+// behind this flag. Unlike Info/Warn/Error, which always go to stdout
+// (and from there into the systemd journal), Debug records are routed to
+// logs/debug.log instead — see cmd/code-execution-sandbox/main.go's
+// buildLogger — so turning this on doesn't flood the journal with full
+// code payloads.
 type LoggingConfig struct {
 	Level string `yaml:"level"`
 }

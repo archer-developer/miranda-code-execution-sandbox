@@ -10,9 +10,11 @@ auth_token_env: "SANDBOX_MCP_TOKEN"
 
 # Minimum log level to emit: "debug"|"info"|"warn"|"error". Set to "debug"
 # to log every incoming execute_code call — language, timeout, and the full
-# submitted code — so you can see exactly what a client ran. Logs go to
-# stdout, which under systemd --user lands in the journal (see
-# .claude/skills/deploy).
+# submitted code — so you can see exactly what a client ran. Info/warn/error
+# go to stdout, which under systemd --user lands in the journal (see
+# .claude/skills/deploy); debug records go to logs/debug.log instead (under
+# the app's working directory), so turning this on doesn't flood the
+# journal with full code payloads.
 logging:
   level: "info"
 

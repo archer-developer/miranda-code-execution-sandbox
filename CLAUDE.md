@@ -30,18 +30,29 @@ specifically "no Docker for the orchestrator process" that doesn't apply.
 ## Architecture: where isolation actually happens
 
 ```
-MCP client --Streamable HTTP--> httpserver (bearer auth) --> mcpserver (execute_code tool)
+MCP client --Streamable HTTP--> httpserver (bearer auth) --> mcpserver
                                                                     |
-                                                                    v
-                                                          sandbox.Runner.Execute
-                                                                    |
-                                                     docker run (hardened flags, see below)
-                                                                    |
-                                                                    v
-                                                    fresh, --rm'd, network-isolated container
+                              ┌─────────────────────────────────────┤
+                              │                                     │
+                              ▼                                     ▼
+                   execute_code tool                  session tools (create/upload/exec/destroy)
+                              │                                     │
+                              ▼                                     ▼
+                  sandbox.Runner.Execute              sessions.Manager (Exec/Upload)
+                              │                                     │
+                  docker run (hardened flags)         docker exec / docker cp
+                              │                         (into long-lived container)
+                              ▼                                     ▼
+                  fresh, --rm'd, network-isolated     miranda-sess-<id> container
+                  ephemeral container                 (network-enabled, writable /workspace)
+
+File upload (out-of-band):
+  HTTP caller --> POST /files (bearer auth) --> filestage.Stager --> file_id
+  LLM model   --> upload_file tool (file_id) --> sessions.Manager.Upload --> docker cp
 ```
 
 **The orchestrator (this Go binary) runs host-native, not in Docker.**
+
 `docker-compose.yml` only builds the *sandbox runtime image* — it is never
 `docker compose up`'d. The alternative (containerize the orchestrator too,
 mounting `docker.sock` into it so it can spawn sibling containers — "Docker
@@ -106,9 +117,91 @@ disposable, network-isolated sandbox per invocation with hard resource/time
 limits and no ambient credentials, rather than a shared long-lived
 interpreter process.
 
+## Session-scoped containers
+
+In addition to ephemeral `execute_code` containers, the server supports
+**session-scoped containers**: long-lived Docker workspaces identified by a
+`session_id`. Sessions persist state across multiple `execute_in_session` calls
+(pip-installed packages, created files, environment) and accept file uploads
+via `upload_file`.
+
+### Tools
+
+| Tool | What it does |
+|---|---|
+| `create_session` | Starts a session container (`miranda-sess-<id>`, `sleep infinity`); returns `session_id` |
+| `upload_file` | Copies a pre-staged file (by `file_id`) into `/workspace/<filename>` inside the session |
+| `execute_in_session` | Runs code in the session via `docker exec`; state persists between calls |
+| `destroy_session` | Kills and removes the container; idle sweeper does this automatically after `idle_timeout_minutes` |
+
+### File upload flow
+
+File content never travels through MCP tool calls (which would put potentially
+megabytes into the LLM context). Instead:
+
+1. **Caller POSTs to `/files`** (bearer-auth-protected HTTP endpoint) with a
+   `multipart/form-data` body. The server stages the file on disk under
+   `sessions.staged_files.storage_dir` and returns `{"file_id": "...", ...}`.
+   File size is capped at `sessions.staged_files.max_file_size_bytes` (default 50 MB).
+
+2. **Model calls `upload_file`** with `{"session_id": "...", "file_id": "..."}`.
+   The server looks up the staged file by ID, validates size/MIME type, copies
+   it into the container via `docker cp`, and deletes the staged copy.
+   The tool response includes a `capability_note` for file types that require
+   additional libraries (e.g. `openai-whisper` for audio, `Pillow` for images).
+
+3. **Staged files expire** after `ttl_minutes` (default 60) if not used, so
+   callers don't need to clean up on error paths.
+
+### Security posture vs. ephemeral containers
+
+The key trade-off: session containers must be able to install packages (`pip
+install`) and write files, which requires relaxing some of the ephemeral
+container's stricter constraints.
+
+| Flag | Ephemeral (`execute_code`) | Session (`execute_in_session`) | Why |
+|---|---|---|---|
+| `--network=none` | ✓ (no network) | — (full outbound) | Session needs `pip install`; see note below |
+| `--read-only` | ✓ | — | `/workspace` must be writable |
+| `--rm` | ✓ | — (`--detach` instead) | Container lives until Destroy |
+| `--user 65532:65532` | ✓ | ✓ | Same non-root uid |
+| `--cap-drop=ALL` | ✓ | ✓ | Same capability restrictions |
+| `--security-opt no-new-privileges` | ✓ | ✓ | Same |
+| `--memory/--cpus/--pids-limit` | ✓ | ✓ | Same resource caps |
+
+**Network note**: session containers have unrestricted outbound internet access,
+not just access to PyPI. This is an intentional trade-off for the home
+assistant use case: the threat model is a trusted personal model misbehaving,
+not an adversarial user injecting code, and per-call `pip install` is
+unusable without any network. If you need stronger isolation, the right fix
+is egress filtering at the Docker network layer (a custom bridge network
+with an outbound HTTP proxy whitelisting `pypi.org` and
+`files.pythonhosted.org`), not restoring `--network=none` wholesale. Don't
+run session containers with untrusted, externally-sourced code — use the
+ephemeral `execute_code` tool for that.
+
+Session containers can `pip install` but **not** `apt-get install` — the
+container runs as non-root user 65532 and has no `sudo` access. Python
+packages installed via `pip install --user` land in `/workspace/.local/`
+(because `HOME=/workspace` is set at container start).
+
+The `/workspace` directory is the intended place for all session state: uploaded
+files, pip user-site packages, code-created files. It is world-writable inside
+the container (`chmod 777` applied at session creation for compatibility with
+pre-existing images).
+
+### Idle sweeper
+
+A background goroutine (analogous to Miranda's `sweepIdleSessions`) calls
+`sessions.Manager.sweepIdle` every minute. Sessions idle longer than
+`idle_timeout_minutes` (default 30) are destroyed automatically. This prevents
+container leak when model-tool conversations don't explicitly call
+`destroy_session`.
+
 ## Testing
 
 Docker-backed tests (`internal/sandbox/runner_test.go`,
+`internal/sessions/manager_test.go`,
 `test/integration/server_test.go`'s `TestServer_CallTool_RealDockerExecutor`)
 skip automatically — not fail — when `docker` isn't on `PATH` or when the
 `code-execution-sandbox-runtime:latest` image hasn't been built yet
@@ -117,6 +210,14 @@ skip automatically — not fail — when `docker` isn't on `PATH` or when the
 them for real; plain `make test`/`go test ./...` will silently skip them,
 which is expected in an environment without Docker (e.g. some CI runners),
 not a sign something's broken.
+
+Session tests create real Docker containers named `miranda-sess-<id>`. Each
+test registers a `t.Cleanup` that destroys the session, so containers don't
+accumulate after a test run. If tests are killed mid-run (e.g. `^C`), leftover
+containers can be cleaned up manually:
+```
+docker ps -a --filter label=managed-by=code-execution-sandbox-session -q | xargs docker rm -f
+```
 
 ## Deploying
 

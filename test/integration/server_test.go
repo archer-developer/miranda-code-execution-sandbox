@@ -37,12 +37,15 @@ func (f *fakeExecutor) Execute(context.Context, sandbox.Request) (sandbox.Result
 
 // startTestServer builds the same handler chain main.go wires up in
 // production (mcpserver.New -> StreamableHTTPHandler -> httpserver.New) and
-// serves it over a real httptest.Server.
+// serves it over a real httptest.Server. No session tools are registered here
+// (sessions require a real Docker setup); the test only exercises execute_code.
 func startTestServer(t *testing.T, executor sandbox.Executor, cfg config.SandboxConfig, token string) *httptest.Server {
 	t.Helper()
 	mcpSrv := mcpserver.New(executor, cfg, nil)
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
-	handler := httpserver.New(mcpHandler, token)
+	// nil fileHandler: file upload endpoint is not wired in integration tests
+	// (it requires a real filestage.Stager and sessions.Manager).
+	handler := httpserver.New(mcpHandler, nil, token)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return srv

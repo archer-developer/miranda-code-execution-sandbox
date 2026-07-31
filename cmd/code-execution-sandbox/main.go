@@ -4,6 +4,11 @@
 // until interrupted. It runs host-native — no Docker for the process
 // itself, see CLAUDE.md — and talks to the local Docker daemon to spawn
 // ephemeral execution containers.
+//
+// When sessions.enabled (default: true), it also starts a session manager and
+// registers four additional MCP tools (create_session, upload_file,
+// execute_in_session, destroy_session) plus a POST /files HTTP endpoint for
+// pre-staging files before upload into session containers.
 package main
 
 import (
@@ -22,9 +27,11 @@ import (
 
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/config"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/envfile"
+	"github.com/archer-developer/miranda-code-execution-sandbox/internal/filestage"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/httpserver"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/mcpserver"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/sandbox"
+	"github.com/archer-developer/miranda-code-execution-sandbox/internal/sessions"
 )
 
 const (
@@ -166,9 +173,39 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 	runner := sandbox.NewRunner(cfg.Sandbox)
 	server := mcpserver.New(runner, cfg.Sandbox, logger)
-	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
 
-	handler := httpserver.New(mcpHandler, token)
+	// Session manager and file stager — wired up only when sessions are enabled.
+	// nil fileHandler means POST /files is not registered (httpserver.New checks).
+	var fileHandler http.Handler
+	if cfg.Sessions.Enabled {
+		sfCfg := cfg.Sessions.StagedFiles
+		ttl := time.Duration(sfCfg.TTLMinutes) * time.Minute
+		stager, err := filestage.NewStager(sfCfg.StorageDir, sfCfg.MaxFileSizeBytes, sfCfg.MaxStagedFiles, ttl, logger)
+		if err != nil {
+			return fmt.Errorf("main: init file stager: %w", err)
+		}
+
+		mgr := sessions.NewManager(cfg.Sessions, cfg.Sandbox, logger)
+
+		mcpserver.RegisterSessionTools(server, mgr, stager, cfg.Sessions, logger)
+		fileHandler = mcpserver.NewFileUploadHandler(stager, sfCfg.MaxFileSizeBytes)
+
+		logger.Info("sessions enabled",
+			"max_concurrent", cfg.Sessions.MaxConcurrent,
+			"idle_timeout_minutes", cfg.Sessions.IdleTimeoutMinutes,
+			"max_file_size_mb", sfCfg.MaxFileSizeBytes/(1024*1024),
+		)
+
+		// Clean up sessions and staged files on shutdown.
+		defer func() {
+			logger.Info("sessions: shutting down — destroying all active sessions")
+			mgr.Close()
+			stager.Close()
+		}()
+	}
+
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
+	handler := httpserver.New(mcpHandler, fileHandler, token)
 	httpServer := &http.Server{Addr: cfg.HTTPAddr, Handler: handler}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -14,10 +14,11 @@ import (
 // have a value set in Default() so a missing or partial config.yaml still
 // yields a fully runnable, safely-bounded configuration.
 type Config struct {
-	HTTPAddr     string        `yaml:"http_addr"`
-	AuthTokenEnv string        `yaml:"auth_token_env"`
-	Sandbox      SandboxConfig `yaml:"sandbox"`
-	Logging      LoggingConfig `yaml:"logging"`
+	HTTPAddr     string         `yaml:"http_addr"`
+	AuthTokenEnv string         `yaml:"auth_token_env"`
+	Sandbox      SandboxConfig  `yaml:"sandbox"`
+	Sessions     SessionsConfig `yaml:"sessions"`
+	Logging      LoggingConfig  `yaml:"logging"`
 }
 
 // LoggingConfig controls the service's slog output, same as Miranda's
@@ -64,6 +65,54 @@ type SandboxConfig struct {
 	PidsLimit   int    `yaml:"pids_limit"`
 }
 
+// SessionsConfig controls the optional session-scoped container feature:
+// long-lived containers that preserve state between multiple code executions.
+// Sessions differ from ephemeral execute_code containers in that they have
+// network access (for pip install) and a writable /workspace directory. See
+// CLAUDE.md's "Session-scoped containers" section for the full security
+// trade-off rationale.
+type SessionsConfig struct {
+	// Enabled controls whether the session management MCP tools (create_session,
+	// upload_file, execute_in_session, destroy_session) are registered and
+	// whether the /files HTTP upload endpoint is available.
+	// Default: true.
+	Enabled bool `yaml:"enabled"`
+	// MaxConcurrent caps the number of simultaneously live session containers.
+	// Unlike sandbox.max_concurrent (which limits concurrent docker run calls),
+	// this limits the total number of containers that exist at once —
+	// containers are long-lived, so "concurrent" here means "at the same time",
+	// not "running simultaneously". Default: 5.
+	MaxConcurrent int `yaml:"max_concurrent"`
+	// IdleTimeoutMinutes: a session that has had no Exec or Upload activity
+	// for this many minutes is automatically destroyed by the background
+	// sweeper. Default: 30.
+	IdleTimeoutMinutes int `yaml:"idle_timeout_minutes"`
+	// StagedFiles configures the temporary on-disk staging area for files
+	// uploaded via POST /files before they are copied into containers.
+	StagedFiles StagedFilesConfig `yaml:"staged_files"`
+}
+
+// StagedFilesConfig controls the temporary file staging area used by the
+// upload_file MCP tool. Files are staged on disk (not in memory) so large
+// files don't exhaust the process heap. A file's ID is opaque to callers;
+// it's returned by POST /files and passed to upload_file.
+type StagedFilesConfig struct {
+	// MaxFileSizeBytes is the maximum size of a single uploaded file.
+	// Enforced at the HTTP layer (POST /files) and again in upload_file as
+	// defense-in-depth. Default: 50MB.
+	MaxFileSizeBytes int64 `yaml:"max_file_size_bytes"`
+	// MaxStagedFiles caps the total number of files that can be staged at once
+	// (across all callers), preventing disk exhaustion. Default: 20.
+	MaxStagedFiles int `yaml:"max_staged_files"`
+	// TTLMinutes: a staged file that has not been used (upload_file'd into a
+	// container) within this many minutes is removed by the sweeper.
+	// Default: 60.
+	TTLMinutes int `yaml:"ttl_minutes"`
+	// StorageDir is where staged files are written, relative to the process's
+	// working directory. Default: "data/staged-files".
+	StorageDir string `yaml:"storage_dir"`
+}
+
 // Default returns the built-in configuration used when config.yaml is absent
 // or only overrides a subset of fields.
 func Default() Config {
@@ -80,6 +129,17 @@ func Default() Config {
 			MemoryLimit:           "256m",
 			CPULimit:              "1",
 			PidsLimit:             128,
+		},
+		Sessions: SessionsConfig{
+			Enabled:            true,
+			MaxConcurrent:      5,
+			IdleTimeoutMinutes: 30,
+			StagedFiles: StagedFilesConfig{
+				MaxFileSizeBytes: 50 * 1024 * 1024, // 50 MB
+				MaxStagedFiles:   20,
+				TTLMinutes:       60,
+				StorageDir:       "data/staged-files",
+			},
 		},
 		Logging: LoggingConfig{
 			Level: "info",
@@ -155,6 +215,37 @@ func (c Config) validate() error {
 	}
 	if s.PidsLimit < 1 {
 		return fmt.Errorf("config: sandbox.pids_limit must be at least 1")
+	}
+	if c.Sessions.Enabled {
+		if err := c.validateSessions(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateSessions checks that the SessionsConfig is coherent. Only called
+// when sessions.enabled is true.
+func (c Config) validateSessions() error {
+	ses := c.Sessions
+	if ses.MaxConcurrent < 1 {
+		return fmt.Errorf("config: sessions.max_concurrent must be at least 1")
+	}
+	if ses.IdleTimeoutMinutes < 1 {
+		return fmt.Errorf("config: sessions.idle_timeout_minutes must be at least 1")
+	}
+	sf := ses.StagedFiles
+	if sf.MaxFileSizeBytes < 1 {
+		return fmt.Errorf("config: sessions.staged_files.max_file_size_bytes must be at least 1")
+	}
+	if sf.MaxStagedFiles < 1 {
+		return fmt.Errorf("config: sessions.staged_files.max_staged_files must be at least 1")
+	}
+	if sf.TTLMinutes < 1 {
+		return fmt.Errorf("config: sessions.staged_files.ttl_minutes must be at least 1")
+	}
+	if sf.StorageDir == "" {
+		return fmt.Errorf("config: sessions.staged_files.storage_dir must not be empty")
 	}
 	return nil
 }

@@ -44,3 +44,38 @@ sandbox:
   memory_limit: "256m"
   cpu_limit: "1"
   pids_limit: 128
+
+# Session-scoped containers: long-lived Docker workspaces that persist state
+# between multiple execute_in_session calls. Unlike execute_code (ephemeral,
+# network-disabled, read-only), session containers have network access (for
+# pip install) and a writable /workspace directory. See CLAUDE.md for the
+# full security trade-off rationale.
+sessions:
+  enabled: true
+
+  # Maximum number of live session containers at once. Unlike
+  # sandbox.max_concurrent (limits concurrent docker run calls), this limits
+  # total coexisting containers. Destroy sessions when done to stay under
+  # this limit.
+  max_concurrent: 5
+
+  # A session not used (no execute_in_session or upload_file) for this many
+  # minutes is automatically destroyed by the idle sweeper.
+  idle_timeout_minutes: 30
+
+  staged_files:
+    # Maximum size of a single file uploaded via POST /files, in bytes.
+    # Default: 50MB (52428800).
+    max_file_size_bytes: 52428800
+
+    # Maximum number of files that can be staged simultaneously across all
+    # callers. Prevents disk exhaustion.
+    max_staged_files: 20
+
+    # A staged file not used (upload_file'd into a container) within this
+    # many minutes is removed by the sweeper.
+    ttl_minutes: 60
+
+    # Directory where staged files are written, relative to the process
+    # working directory.
+    storage_dir: "data/staged-files"

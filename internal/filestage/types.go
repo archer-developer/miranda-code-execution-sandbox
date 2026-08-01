@@ -54,18 +54,23 @@ func CapabilityNote(mimeType string) string {
 	mainType, _, _ := strings.Cut(mimeType, "/")
 	switch mainType {
 	case "audio":
-		return "Audio files require additional libraries to process in code: " +
-			"pydub / soundfile / librosa for signal processing (pip install), " +
-			"openai-whisper for transcription (pip install openai-whisper), " +
-			"or ffmpeg as a CLI tool. Note: session containers run as a non-root " +
-			"user and cannot apt-install; ffmpeg is not pre-installed. " +
-			"Consider using pydub with ffmpeg-python (pip install pydub ffmpeg-python) " +
-			"or openai-whisper which bundles its own ffmpeg bindings."
+		return "ffmpeg (CLI) and faster-whisper (Python, for transcription) are " +
+			"pre-installed in the sandbox image, with the \"small\" model's " +
+			"weights already downloaded at build time — WhisperModel(\"small\") " +
+			"loads from local disk and needs no network, so it works in " +
+			"ephemeral execute_code containers too, not just sessions. IMPORTANT: " +
+			"pass compute_type=\"int8\" — on CPU the default compute type " +
+			"upcasts to float32 (~2x the memory) and will hit the container's " +
+			"memory limit. Example: `from faster_whisper import WhisperModel; " +
+			"WhisperModel(\"small\", compute_type=\"int8\").transcribe(\"<path>\")`. " +
+			"Other model sizes are not pre-cached and require network access " +
+			"(session containers only) to download on first use. " +
+			"pydub / soundfile / librosa are also available for lower-level " +
+			"signal processing but need `pip install` first."
 	case "video":
-		return "Video files require ffmpeg or OpenCV to decode frames or extract " +
-			"audio. OpenCV can be installed with pip (pip install opencv-python-headless); " +
-			"ffmpeg as a CLI tool is not available via apt in session containers " +
-			"(non-root user, no sudo)."
+		return "ffmpeg (CLI) is pre-installed in the sandbox image for decoding " +
+			"frames or extracting audio. OpenCV can be added with pip install " +
+			"opencv-python-headless if frame-level processing in Python is needed."
 	case "image":
 		return "Image files can be processed with Pillow (pip install Pillow) " +
 			"or OpenCV (pip install opencv-python-headless). Standard library " +

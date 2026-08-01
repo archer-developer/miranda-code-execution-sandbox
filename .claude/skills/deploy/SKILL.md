@@ -25,12 +25,20 @@ Run `scripts/deploy.sh` from the repo root. It:
 3. Uploads `docker-compose.yml` and `docker/sandbox.Dockerfile`, then runs
    `docker compose build sandbox` on the server to (re)build the
    `code-execution-sandbox-runtime` image the orchestrator spawns
-   containers from.
-4. Generates and uploads a `systemd --user` unit
+   containers from — this is already a full local build, so the image
+   itself is never "cold" (no lazy layer pulls on `docker run`).
+4. Runs a throwaway `docker run` that loads the baked-in faster-whisper
+   "small" model once, warming the host's OS page cache for its ~500MB of
+   weight files so the first real transcription request after deploy isn't
+   the one paying that disk-read cost. Also doubles as a smoke test for the
+   offline model-load path on the actual server, since a Dockerfile build
+   step succeeding locally doesn't guarantee the same on the target host
+   (e.g. a permissions issue on `/opt/hf-cache`).
+5. Generates and uploads a `systemd --user` unit
    (`~/.config/systemd/user/code-execution-sandbox.service`) from a
    template in the script, so the unit is always in sync with the script
    rather than hand-maintained on the server.
-5. Runs `systemctl --user daemon-reload` and `restart code-execution-sandbox`,
+6. Runs `systemctl --user daemon-reload` and `restart code-execution-sandbox`,
    then prints `systemctl --user status` and polls
    `http://localhost:8788/healthz` on the server to confirm the new
    process actually came up *and* can reach the local Docker daemon

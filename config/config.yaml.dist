@@ -40,8 +40,12 @@ sandbox:
   max_output_bytes: 1048576
 
   # Passed straight through to `docker run --memory/--cpus/--pids-limit` for
-  # every execution container.
-  memory_limit: "256m"
+  # every execution container. 1g (not 256m) is the default because the
+  # sandbox image bakes in faster-whisper's "small" model for audio
+  # transcription (see docker/sandbox.Dockerfile) — loading it with
+  # compute_type="int8" fits comfortably in 1g; the default float32 compute
+  # type does not.
+  memory_limit: "1g"
   cpu_limit: "1"
   pids_limit: 128
 

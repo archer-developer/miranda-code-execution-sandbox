@@ -63,6 +63,22 @@ fi
 echo "--- docker compose build sandbox ---"
 docker compose build sandbox
 
+# The image itself is already fully unpacked into Docker's local store by
+# the build above (`docker run` doesn't lazily fetch layers), so there's no
+# image-level cold start left. What *is* still cold right after a build is
+# the OS page cache for the ~500MB faster-whisper "small" model baked into
+# the image (docker/sandbox.Dockerfile) — nothing has read those files yet
+# on this host. Loading the model once here, in a throwaway container run
+# the same way a real request would, pages the weight files into the host's
+# disk cache so the first real transcription request after this deploy
+# isn't the one paying that cost. It also doubles as a smoke test: if the
+# offline model load is ever broken (e.g. a permissions issue on
+# /opt/hf-cache that only shows up on this host), deploy fails here instead
+# of on a real user's first audio request.
+echo "--- warming faster-whisper model cache ---"
+docker run --rm --user 65532:65532 --network=none code-execution-sandbox-runtime:latest \
+  python3 -c "from faster_whisper import WhisperModel; WhisperModel('small', compute_type='int8'); print('faster-whisper warm-up OK')"
+
 chmod +x ~/"$remote_dir"/"$service_name".new
 mv ~/"$remote_dir"/"$service_name".new ~/"$remote_dir"/"$service_name"
 

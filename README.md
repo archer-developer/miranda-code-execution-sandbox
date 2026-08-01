@@ -104,7 +104,7 @@ sandbox:
   max_timeout_seconds: 60
   max_code_bytes: 65536
   max_output_bytes: 1048576
-  memory_limit: "256m"
+  memory_limit: "1g"
   cpu_limit: "1"
   pids_limit: 128
 ```
@@ -162,7 +162,7 @@ internal/envfile/            .env loader
 internal/sandbox/            Executor interface + Docker-backed Runner (the security-critical part)
 internal/mcpserver/          the execute_code MCP tool
 internal/httpserver/         bearer-token auth + /healthz
-docker/sandbox.Dockerfile    hardened runtime image (python3 + bash, non-root)
+docker/sandbox.Dockerfile    hardened runtime image (python3 + bash, curl/ffmpeg/faster-whisper, non-root)
 docker-compose.yml           builds the runtime image (never `up`, see CLAUDE.md)
 test/integration/            real HTTP + real MCP wire protocol, end to end
 ```

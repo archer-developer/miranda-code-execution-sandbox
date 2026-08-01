@@ -14,9 +14,51 @@
 # packages that would widen the attack surface.
 FROM python:3.12-slim
 
+# curl and ffmpeg are baked into the image (not pip/apt-installed per-call)
+# because both need real binaries on PATH, not just Python packages, and
+# session containers can't apt-get install at runtime (non-root user 65532,
+# no sudo — see internal/filestage/types.go's CapabilityNote). ffmpeg in
+# particular is what faster-whisper (installed below) shells out to for
+# audio decoding.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash coreutils \
+    && apt-get install -y --no-install-recommends bash coreutils curl ffmpeg \
     && rm -rf /var/lib/apt/lists/*
+
+# faster-whisper (CTranslate2-based Whisper reimplementation, notably lighter
+# and faster than openai-whisper since it has no torch dependency) is
+# installed here, as root, into the system site-packages — not left to
+# per-call `pip install --user`, so it works from ephemeral --read-only
+# execute_code containers too, not just writable session containers.
+RUN pip install --no-cache-dir faster-whisper
+
+# HF_HOME fixes the Hugging Face cache to a known, image-baked path rather
+# than the default "~/.cache/huggingface" — which would resolve differently
+# (or not exist at all) depending on $HOME, and ephemeral containers' uid
+# 65532 has no home directory (--no-create-home below) and a fresh,
+# --read-only tmpfs per call anyway, so a $HOME-relative cache could never
+# survive between runs. This ENV persists into every container started from
+# the image (neither argv.go passes an --env HF_HOME override), so both
+# ephemeral and session containers resolve to this same pre-populated path.
+ENV HF_HOME=/opt/hf-cache
+
+# Pre-download the "small" faster-whisper model's weights at build time via
+# download_model() — deliberately NOT `WhisperModel("small")`, which would
+# also construct a ctranslate2.models.Whisper and load the weights into
+# process memory; download_model() only fetches files to disk. That
+# distinction is the point: weights must be on disk and ready for offline
+# use (ephemeral containers run with --network=none and could never fetch
+# them at request time), but must NOT be resident in memory until code
+# running inside a container explicitly calls WhisperModel(...) — otherwise
+# every container, even ones never touching audio, would pay the model's
+# memory cost just from starting up. "small" (~484MB on disk) needs more
+# than the 256MB-class defaults this image used to assume; see
+# internal/config/config.go's SandboxConfig.MemoryLimit, raised accordingly.
+# Note for callers: WhisperModel("small") MUST be loaded with
+# compute_type="int8" — CPU inference otherwise upcasts the float16 weights
+# to float32 (~2x the memory), which OOMs even at the raised 1g default
+# (verified: int8 fits comfortably in 1g, default compute type does not).
+RUN python3 -c "from faster_whisper.utils import download_model; download_model('small')" \
+    && chmod -R a+rX /opt/hf-cache
 
 # uid/gid 65532 matches the --user flag every container invocation uses
 # (internal/sandbox/argv.go, internal/sessions/argv.go) — distroless's

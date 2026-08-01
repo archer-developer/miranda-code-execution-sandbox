@@ -60,6 +60,10 @@ type SandboxConfig struct {
 	MaxOutputBytes int `yaml:"max_output_bytes"`
 	// MemoryLimit/CPULimit/PidsLimit are passed straight through to
 	// `docker run --memory/--cpus/--pids-limit` for every container.
+	// MemoryLimit's default (see Default() below) accounts for the
+	// faster-whisper "small" model baked into docker/sandbox.Dockerfile:
+	// loading it (WhisperModel("small")) takes noticeably more than the
+	// 256m this used to default to before audio transcription support.
 	MemoryLimit string `yaml:"memory_limit"`
 	CPULimit    string `yaml:"cpu_limit"`
 	PidsLimit   int    `yaml:"pids_limit"`
@@ -126,7 +130,7 @@ func Default() Config {
 			MaxTimeoutSeconds:     60,
 			MaxCodeBytes:          64 * 1024,
 			MaxOutputBytes:        1024 * 1024,
-			MemoryLimit:           "256m",
+			MemoryLimit:           "1g",
 			CPULimit:              "1",
 			PidsLimit:             128,
 		},

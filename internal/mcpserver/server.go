@@ -62,10 +62,13 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig, logger *slog.Logge
 		Name: "execute_code",
 		Description: "Execute a short bash or python program in an isolated, " +
 			"network-disabled sandbox container and return its stdout, stderr, " +
-			"and exit code. Use this for calculations, data processing, or " +
-			"anything more reliably done by actually running it than by " +
-			"reasoning about it. The sandbox has no network access, no access " +
-			"to any host filesystem, and nothing persists between calls.",
+			"and exit code. Use this for calculations, data processing, text " +
+			"analysis, or anything more reliably done by actually running code " +
+			"than by reasoning about it in text. " +
+			"Prefer this over create_session whenever a single execution is " +
+			"enough — no setup or cleanup required. " +
+			"The sandbox has no network access, no access to any host " +
+			"filesystem, and nothing persists between calls.",
 	}, newHandler(executor, cfg, logger))
 
 	return server
@@ -98,6 +101,16 @@ func newHandler(executor sandbox.Executor, cfg config.SandboxConfig, logger *slo
 		start := time.Now()
 		res, err := executor.Execute(ctx, req)
 		if err != nil {
+			// Info-level, unlike the verbose Debug logging above: this is the
+			// operational record of "execute_code was called" that should
+			// reach the journal even when logging.level=info, without the
+			// code content that makes the Debug line too sensitive/verbose
+			// for that (see buildLogger in cmd/code-execution-sandbox/main.go).
+			logger.Info("execute_code: call",
+				"language", req.Language,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"error", err,
+			)
 			logger.Debug("execute_code: response", "error", err, "duration_ms", time.Since(start).Milliseconds())
 			return nil, ExecuteCodeOutput{}, err
 		}
@@ -110,6 +123,12 @@ func newHandler(executor sandbox.Executor, cfg config.SandboxConfig, logger *slo
 			StdoutTruncated: res.StdoutTruncated,
 			StderrTruncated: res.StderrTruncated,
 		}
+		logger.Info("execute_code: call",
+			"language", req.Language,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"exit_code", out.ExitCode,
+			"timed_out", out.TimedOut,
+		)
 		logger.Debug("execute_code: response",
 			"exit_code", out.ExitCode,
 			"timed_out", out.TimedOut,

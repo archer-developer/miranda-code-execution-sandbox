@@ -41,12 +41,16 @@ func RegisterSessionTools(
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "create_session",
 		Description: "Start a long-lived container workspace (a session). " +
-			"Unlike execute_code, a session persists state across multiple calls: " +
-			"installed packages, created files, and variables set in previous " +
-			"execute_in_session calls are all still there on the next call. " +
+			"ONLY use this when you genuinely need to persist state across MULTIPLE " +
+			"code executions — e.g. install a package once and use it in subsequent " +
+			"calls, or build up data across several steps. " +
+			"If you only need to run code ONCE (a single calculation, a text search, " +
+			"a quick transformation), use execute_code instead — it requires no setup " +
+			"or cleanup. " +
 			"Sessions have network access (pip install works). " +
-			"Use upload_file to copy data files into the workspace, and " +
-			"destroy_session when done to free resources. " +
+			"Use upload_file to copy data files into the workspace. " +
+			"Always call destroy_session immediately when you are done with the session — " +
+			"do not rely on the idle timeout. " +
 			"Returns a session_id to pass to the other session tools.",
 	}, createSessionHandler(mgr, logger))
 
@@ -72,10 +76,12 @@ func RegisterSessionTools(
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "destroy_session",
-		Description: "Stop and remove a session container, freeing its resources. " +
-			"All files in /workspace and installed packages are lost. " +
+		Description: "Stop and remove a session container, freeing its resources immediately. " +
+			"Call this as soon as you are finished with a session — do not leave it " +
+			"running and rely on the idle timeout. " +
+			"All files in /workspace and installed packages are lost when destroyed. " +
 			"The session is also destroyed automatically after " +
-			fmt.Sprintf("%d minutes of inactivity.", cfg.IdleTimeoutMinutes),
+			fmt.Sprintf("%d minutes of inactivity if destroy_session is not called.", cfg.IdleTimeoutMinutes),
 	}, destroySessionHandler(mgr, logger))
 }
 
@@ -298,6 +304,15 @@ func executeInSessionHandler(mgr *sessions.Manager, cfg config.SessionsConfig, l
 		start := time.Now()
 		res, err := mgr.Exec(ctx, in.SessionID, lang, in.Code, timeout)
 		if err != nil {
+			// Info-level summary (fact of call + language + duration), mirroring
+			// execute_code's split in server.go: the full-code Debug line above
+			// is too verbose/sensitive for the journal at logging.level=info.
+			logger.Info("execute_in_session: call",
+				"session_id", in.SessionID,
+				"language", lang,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"error", err,
+			)
 			logger.Debug("execute_in_session: error",
 				"session_id", in.SessionID,
 				"error", err,
@@ -314,6 +329,13 @@ func executeInSessionHandler(mgr *sessions.Manager, cfg config.SessionsConfig, l
 			StdoutTruncated: res.StdoutTruncated,
 			StderrTruncated: res.StderrTruncated,
 		}
+		logger.Info("execute_in_session: call",
+			"session_id", in.SessionID,
+			"language", lang,
+			"duration_ms", time.Since(start).Milliseconds(),
+			"exit_code", out.ExitCode,
+			"timed_out", out.TimedOut,
+		)
 		logger.Debug("execute_in_session: response",
 			"session_id", in.SessionID,
 			"exit_code", out.ExitCode,
@@ -373,15 +395,18 @@ func destroySessionHandler(mgr *sessions.Manager, logger *slog.Logger) mcp.ToolH
 		}
 		start := time.Now()
 		if err := mgr.Destroy(ctx, in.SessionID); err != nil {
-			logger.Debug("destroy_session: failed",
+			// Info-level: destroy_session is an operational event (a container
+			// going away) that should be visible in the journal at the default
+			// logging.level=info, same reasoning as execute_code's Info line.
+			logger.Info("destroy_session: call",
 				"session_id", in.SessionID,
-				"error", err,
 				"duration_ms", time.Since(start).Milliseconds(),
+				"error", err,
 			)
 			return nil, DestroySessionOutput{}, fmt.Errorf("destroy_session: %w", err)
 		}
 		out := DestroySessionOutput{Destroyed: true, SessionID: in.SessionID}
-		logger.Debug("destroy_session: destroyed",
+		logger.Info("destroy_session: call",
 			"session_id", in.SessionID,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)

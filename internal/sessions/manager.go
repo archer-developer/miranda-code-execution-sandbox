@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -221,6 +225,138 @@ func (m *Manager) Upload(ctx context.Context, sessionID, filename, srcPath strin
 		"container_path", containerPath,
 	)
 	return containerPath, nil
+}
+
+// Download copies containerPath (a path inside the session's container) out
+// to a new temporary file on the host and returns that host path. The
+// caller takes ownership of the returned file — the intended next step is
+// [filestage.Stager.AdoptFile] — and is responsible for removing it (and its
+// containing temp directory) on any error path, since Download itself has
+// no way to know whether the caller succeeds in adopting the file.
+//
+// If containerPath doesn't start with "/", it is resolved relative to
+// WorkspacePath, mirroring how Upload always targets /workspace/<filename> —
+// so "output.mp4" and "/workspace/output.mp4" are equivalent.
+//
+// maxSizeBytes is checked via `docker exec ... stat` BEFORE any bytes are
+// copied out — a size limit that only rejected the file after a `docker cp`
+// had already completed would still pay for the full copy's disk I/O and
+// time on an oversized file, defeating the point of having a limit at all.
+// The same in-container stat also rejects directories up front. A second,
+// cheaper os.Stat of the copied host file remains afterward as
+// defense-in-depth against a TOCTOU race (the container-side file changing
+// between the stat and the copy) — mirroring this codebase's existing
+// double-validation convention (see CLAUDE.md on sandbox.Runner).
+//
+// Returns an error if the session doesn't exist, containerPath doesn't exist
+// in the container, containerPath resolves to a directory, or the file
+// exceeds maxSizeBytes — v1 only supports downloading a single regular file;
+// a caller that needs a whole directory should tar/zip it first via
+// execute_in_session and download the resulting archive. LastActiveAt is
+// updated on success.
+func (m *Manager) Download(ctx context.Context, sessionID, containerPath string, maxSizeBytes int64) (string, error) {
+	m.mu.RLock()
+	entry, ok := m.sessions[sessionID]
+	m.mu.RUnlock()
+	if !ok {
+		return "", ErrNotFound
+	}
+
+	if !strings.HasPrefix(containerPath, "/") {
+		containerPath = path.Join(WorkspacePath, containerPath)
+	}
+
+	if err := checkDownloadable(ctx, entry.ContainerName, containerPath, maxSizeBytes); err != nil {
+		return "", err
+	}
+
+	tempDir, err := os.MkdirTemp("", "sandbox-download-*")
+	if err != nil {
+		return "", fmt.Errorf("sessions: create temp dir for download: %w", err)
+	}
+
+	// Name the destination explicitly (docker cp's destination-is-a-file
+	// form) rather than pointing docker cp at tempDir itself, so the result
+	// path is known up front instead of re-derived from docker cp's own
+	// naming behavior.
+	destPath := filepath.Join(tempDir, path.Base(containerPath))
+	src := entry.ContainerName + ":" + containerPath
+
+	cmd := exec.CommandContext(ctx, "docker", "cp", src, destPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		_ = os.RemoveAll(tempDir)
+		return "", fmt.Errorf("sessions: docker cp from %s: %w: %s", src, err, strings.TrimSpace(string(out)))
+	}
+
+	info, err := os.Stat(destPath)
+	if err != nil {
+		_ = os.RemoveAll(tempDir)
+		return "", fmt.Errorf("sessions: stat downloaded file: %w", err)
+	}
+	if info.IsDir() {
+		_ = os.RemoveAll(tempDir)
+		return "", fmt.Errorf(
+			"sessions: %q is a directory — download_file only supports single files; tar/zip it first via execute_in_session",
+			containerPath)
+	}
+	if info.Size() > maxSizeBytes {
+		_ = os.RemoveAll(tempDir)
+		return "", fmt.Errorf(
+			"sessions: %q is %d bytes, exceeding the %d-byte download limit",
+			containerPath, info.Size(), maxSizeBytes)
+	}
+
+	m.mu.Lock()
+	if e, still := m.sessions[sessionID]; still {
+		e.LastActiveAt = time.Now()
+	}
+	m.mu.Unlock()
+
+	m.logger.Debug("sessions: downloaded file",
+		"session_id", sessionID,
+		"container_path", containerPath,
+		"host_path", destPath,
+	)
+	return destPath, nil
+}
+
+// checkDownloadable stats containerPath inside the still-running container
+// (via `docker exec ... stat`, coreutils' stat is present in the runtime
+// image the same way `timeout` is) and rejects it before Download copies a
+// single byte out: a directory, or a file over maxSizeBytes, is refused here
+// rather than after paying for a full docker cp. "%s %F" prints the size in
+// bytes and a long-form file type ("regular file", "directory", ...);
+// checking for "directory" as a substring also catches "regular empty file"
+// and similar variants without needing an exact-match table of stat's
+// possible %F strings.
+func checkDownloadable(ctx context.Context, containerName, containerPath string, maxSizeBytes int64) error {
+	cmd := exec.CommandContext(ctx, "docker", "exec", containerName,
+		"stat", "-c", "%s %F", containerPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("sessions: %q not found in container: %w: %s",
+			containerPath, err, strings.TrimSpace(string(out)))
+	}
+
+	fields := strings.SplitN(strings.TrimSpace(string(out)), " ", 2)
+	if len(fields) != 2 {
+		return fmt.Errorf("sessions: unexpected stat output for %q: %q", containerPath, strings.TrimSpace(string(out)))
+	}
+	size, err := strconv.ParseInt(fields[0], 10, 64)
+	if err != nil {
+		return fmt.Errorf("sessions: parse size from stat output for %q: %w", containerPath, err)
+	}
+	if strings.Contains(fields[1], "directory") {
+		return fmt.Errorf(
+			"sessions: %q is a directory — download_file only supports single files; tar/zip it first via execute_in_session",
+			containerPath)
+	}
+	if size > maxSizeBytes {
+		return fmt.Errorf(
+			"sessions: %q is %d bytes, exceeding the %d-byte download limit",
+			containerPath, size, maxSizeBytes)
+	}
+	return nil
 }
 
 // validateExec is Manager's own defense-in-depth check, mirroring

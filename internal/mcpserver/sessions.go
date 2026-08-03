@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,20 +19,25 @@ import (
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/sessions"
 )
 
-// RegisterSessionTools adds the four session-management MCP tools to server:
+// RegisterSessionTools adds the five session-management MCP tools to server:
 //
 //   - create_session: starts a long-lived container workspace
 //   - upload_file: copies a previously-staged file (by file_id) into a session
+//   - download_file: copies a file out of a session into staging, for GET /files/{id}
 //   - execute_in_session: runs code in a session container, preserving state
 //   - destroy_session: stops and removes a session container
 //
-// mgr and stager must be non-nil (caller should only call this when sessions
-// are enabled). logger follows the same nil-falls-back-to-slog.Default()
-// convention as New.
+// mgr, uploadStager, and downloadStager must be non-nil (caller should only
+// call this when sessions are enabled). uploadStager and downloadStager are
+// deliberately separate [filestage.Stager] instances — see filestage's
+// package doc — so uploads and downloads get independent size limits
+// (config.StagedFilesConfig.MaxFileSizeBytes vs MaxDownloadSizeBytes).
+// logger follows the same nil-falls-back-to-slog.Default() convention as New.
 func RegisterSessionTools(
 	server *mcp.Server,
 	mgr *sessions.Manager,
-	stager *filestage.Stager,
+	uploadStager *filestage.Stager,
+	downloadStager *filestage.Stager,
 	cfg config.SessionsConfig,
 	logger *slog.Logger,
 ) {
@@ -48,7 +55,8 @@ func RegisterSessionTools(
 			"a quick transformation), use execute_code instead — it requires no setup " +
 			"or cleanup. " +
 			"Sessions have network access (pip install works). " +
-			"Use upload_file to copy data files into the workspace. " +
+			"Use upload_file to copy data files into the workspace, and download_file " +
+			"to retrieve files the session created (e.g. a converted video or image). " +
 			"Always call destroy_session immediately when you are done with the session — " +
 			"do not rely on the idle timeout. " +
 			"Returns a session_id to pass to the other session tools.",
@@ -63,7 +71,21 @@ func RegisterSessionTools(
 			"only passes the small opaque file_id here. " +
 			"Returns the path inside the container and any capability notes about " +
 			"what tools may be needed to process the file type.",
-	}, uploadFileHandler(mgr, stager, cfg.StagedFiles, logger))
+	}, uploadFileHandler(mgr, uploadStager, cfg.StagedFiles, logger))
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "download_file",
+		Description: "Copy a file out of a session container (e.g. a video or image " +
+			"you just converted with ffmpeg/Pillow) so the caller can retrieve it. " +
+			"Give the path inside the container (e.g. \"output.mp4\", resolved " +
+			"relative to /workspace, or an absolute path). Only a single regular " +
+			"file is supported, not a directory — tar/zip a directory first via " +
+			"execute_in_session if you need to return multiple files. " +
+			"Returns a file_id; the caller must then make an authenticated HTTP " +
+			"GET request to /files/<file_id> on this MCP server to fetch the actual " +
+			"bytes — file content never travels through this tool call itself, " +
+			"the same way upload_file avoids putting file content in the LLM context.",
+	}, downloadFileHandler(mgr, downloadStager, logger))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "execute_in_session",
@@ -124,6 +146,7 @@ func createSessionHandler(mgr *sessions.Manager, logger *slog.Logger) mcp.ToolHa
 				"session_id: %s\nworkspace_path: %s\n"+
 					"Session is ready. Use execute_in_session to run code, "+
 					"upload_file to copy files into /workspace, "+
+					"download_file to retrieve files the session created, "+
 					"and destroy_session when done.",
 				out.SessionID, out.WorkspacePath,
 			)}},
@@ -232,6 +255,89 @@ func uploadFileHandler(
 		if note != "" {
 			text += "capability_note: " + note + "\n"
 		}
+		result := &mcp.CallToolResult{
+			Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		}
+		return result, out, nil
+	}
+}
+
+// ── download_file ─────────────────────────────────────────────────────────────
+
+// DownloadFileInput is download_file's input schema.
+type DownloadFileInput struct {
+	// SessionID identifies the session container to copy the file out of.
+	SessionID string `json:"session_id" jsonschema:"The session_id returned by create_session."`
+	// Path is the file's location inside the container. A relative path
+	// (no leading "/") is resolved against /workspace, so "output.mp4" and
+	// "/workspace/output.mp4" are equivalent.
+	Path string `json:"path" jsonschema:"Path to the file inside the session container to download, e.g. \"output.mp4\" (resolved relative to /workspace) or an absolute path. Must be a single regular file, not a directory."`
+}
+
+// DownloadFileOutput is what download_file returns on success. The file's
+// bytes are NOT included — the caller retrieves them with a separate
+// authenticated GET /files/{file_id} HTTP request, mirroring how POST /files
+// keeps upload_file's file content out of the LLM context.
+type DownloadFileOutput struct {
+	// FileID identifies the staged file for the follow-up GET /files/{file_id}.
+	FileID string `json:"file_id"`
+	// Filename is the sanitized base name of the downloaded file.
+	Filename string `json:"filename"`
+	// SizeBytes is the file's size.
+	SizeBytes int64 `json:"size_bytes"`
+	// MIMEType is the detected MIME type.
+	MIMEType string `json:"mime_type"`
+}
+
+func downloadFileHandler(
+	mgr *sessions.Manager,
+	downloadStager *filestage.Stager,
+	logger *slog.Logger,
+) mcp.ToolHandlerFor[DownloadFileInput, DownloadFileOutput] {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, in DownloadFileInput) (*mcp.CallToolResult, DownloadFileOutput, error) {
+		if strings.TrimSpace(in.SessionID) == "" {
+			return nil, DownloadFileOutput{}, fmt.Errorf("download_file: session_id must not be empty")
+		}
+		if strings.TrimSpace(in.Path) == "" {
+			return nil, DownloadFileOutput{}, fmt.Errorf("download_file: path must not be empty")
+		}
+
+		start := time.Now()
+		hostTempPath, err := mgr.Download(ctx, in.SessionID, in.Path, downloadStager.MaxSize())
+		if err != nil {
+			return nil, DownloadFileOutput{}, fmt.Errorf("download_file: %w", err)
+		}
+		// hostTempPath's containing temp directory must be cleaned up on every
+		// path out of this function — AdoptFile moves the file out on success,
+		// but leaves the (now-empty) temp dir behind either way, and leaves the
+		// file itself in place on its own error path.
+		defer os.RemoveAll(filepath.Dir(hostTempPath))
+
+		rec, err := downloadStager.AdoptFile(filepath.Base(in.Path), hostTempPath, "")
+		if err != nil {
+			return nil, DownloadFileOutput{}, fmt.Errorf("download_file: %w", err)
+		}
+
+		out := DownloadFileOutput{
+			FileID:    rec.ID,
+			Filename:  rec.Filename,
+			SizeBytes: rec.Size,
+			MIMEType:  rec.MIMEType,
+		}
+		logger.Debug("download_file: staged from container",
+			"session_id", in.SessionID,
+			"container_path", in.Path,
+			"file_id", rec.ID,
+			"size_bytes", rec.Size,
+			"duration_ms", time.Since(start).Milliseconds(),
+		)
+
+		text := fmt.Sprintf(
+			"file_id: %s\nfilename: %s\nsize_bytes: %d\nmime_type: %s\n"+
+				"To retrieve the file content, make an authenticated HTTP GET request "+
+				"to /files/%s (Authorization: Bearer <token>) on this MCP server's host.",
+			out.FileID, out.Filename, out.SizeBytes, out.MIMEType, out.FileID,
+		)
 		result := &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		}
@@ -500,5 +606,51 @@ func NewFileUploadHandler(stager *filestage.Stager, maxFileSizeBytes int64) http
 			SizeBytes: rec.Size,
 			MIMEType:  rec.MIMEType,
 		})
+	})
+}
+
+// NewFileDownloadHandler returns an http.Handler for GET /files/{id} that
+// streams a file staged by the download_file MCP tool back to the caller.
+// The id path parameter is the file_id download_file returned.
+//
+// Unlike POST /files' upload_file counterpart, the staged file is NOT
+// deleted after a successful GET — see filestage's package doc: a caller
+// that needs to retry the download (e.g. after a network blip) can re-fetch
+// the same file_id until the TTL sweeper removes it.
+//
+// logger records a mid-stream io.Copy failure (e.g. a disk read error, or
+// the client disconnecting) — by the time streaming starts, headers are
+// already committed, so an error at this point can no longer be reported to
+// the client via http.Error; without logging it, such a failure would leave
+// no trace anywhere.
+func NewFileDownloadHandler(stager *filestage.Stager, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		rec, err := stager.Get(id)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("GET /files/%s: %v", id, err), http.StatusNotFound)
+			return
+		}
+
+		f, err := os.Open(rec.Path)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("GET /files/%s: open staged file: %v", id, err), http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+
+		w.Header().Set("Content-Type", rec.MIMEType)
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", rec.Filename))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", rec.Size))
+		w.WriteHeader(http.StatusOK)
+		if _, err := io.Copy(w, f); err != nil {
+			logger.Warn("GET /files/{id}: failed streaming file to client",
+				"file_id", id,
+				"error", err,
+			)
+		}
 	})
 }

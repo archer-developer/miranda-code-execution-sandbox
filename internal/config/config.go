@@ -125,8 +125,18 @@ type StagedFilesConfig struct {
 	// Enforced at the HTTP layer (POST /files) and again in upload_file as
 	// defense-in-depth. Default: 50MB.
 	MaxFileSizeBytes int64 `yaml:"max_file_size_bytes"`
-	// MaxStagedFiles caps the total number of files that can be staged at once
-	// (across all callers), preventing disk exhaustion. Default: 20.
+	// MaxDownloadSizeBytes is the maximum size of a single file fetched via
+	// download_file (files docker cp'd out of a session container). Kept
+	// separate from MaxFileSizeBytes rather than reused for both directions:
+	// generated media (a converted video or image) is routinely much larger
+	// than what gets uploaded in. Default: 200MB.
+	MaxDownloadSizeBytes int64 `yaml:"max_download_size_bytes"`
+	// MaxStagedFiles caps the number of files that can be staged at once,
+	// preventing disk exhaustion. Uploads and downloads use two independent
+	// filestage.Stager instances (see that package's doc comment), each
+	// constructed with this same value — so the practical ceiling across both
+	// directions combined is 2×MaxStagedFiles, not a single shared pool of
+	// this size. Default: 20 (per direction).
 	MaxStagedFiles int `yaml:"max_staged_files"`
 	// TTLMinutes: a staged file that has not been used (upload_file'd into a
 	// container) within this many minutes is removed by the sweeper.
@@ -161,10 +171,11 @@ func Default() Config {
 			MemoryLimit:        "1500m",
 			CPULimit:           "2",
 			StagedFiles: StagedFilesConfig{
-				MaxFileSizeBytes: 50 * 1024 * 1024, // 50 MB
-				MaxStagedFiles:   20,
-				TTLMinutes:       60,
-				StorageDir:       "data/staged-files",
+				MaxFileSizeBytes:     50 * 1024 * 1024,  // 50 MB
+				MaxDownloadSizeBytes: 200 * 1024 * 1024, // 200 MB
+				MaxStagedFiles:       20,
+				TTLMinutes:           60,
+				StorageDir:           "data/staged-files",
 			},
 		},
 		Logging: LoggingConfig{
@@ -269,6 +280,9 @@ func (c Config) validateSessions() error {
 	sf := ses.StagedFiles
 	if sf.MaxFileSizeBytes < 1 {
 		return fmt.Errorf("config: sessions.staged_files.max_file_size_bytes must be at least 1")
+	}
+	if sf.MaxDownloadSizeBytes < 1 {
+		return fmt.Errorf("config: sessions.staged_files.max_download_size_bytes must be at least 1")
 	}
 	if sf.MaxStagedFiles < 1 {
 		return fmt.Errorf("config: sessions.staged_files.max_staged_files must be at least 1")

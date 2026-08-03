@@ -151,6 +151,88 @@ func TestStager_TTLSweeperRemovesExpired(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestStager_AdoptFile(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStager(dir, 10, 2, time.Hour, nil)
+	require.NoError(t, err)
+	defer s.Close()
+
+	srcDir := t.TempDir()
+	srcPath := filepath.Join(srcDir, "converted.txt")
+	require.NoError(t, os.WriteFile(srcPath, []byte("hi"), 0o644))
+
+	rec, err := s.AdoptFile("converted.txt", srcPath, "")
+	require.NoError(t, err)
+	assert.NotEmpty(t, rec.ID)
+	assert.Equal(t, "converted.txt", rec.Filename)
+	assert.Equal(t, int64(2), rec.Size)
+	assert.Contains(t, rec.MIMEType, "text/")
+	assert.FileExists(t, rec.Path)
+
+	// srcPath must have been moved, not copied.
+	assert.NoFileExists(t, srcPath)
+
+	content, err := os.ReadFile(rec.Path)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("hi"), content)
+}
+
+func TestStager_AdoptFileTooLargeRejected(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStager(dir, 5, 10, time.Hour, nil)
+	require.NoError(t, err)
+	defer s.Close()
+
+	srcDir := t.TempDir()
+	srcPath := filepath.Join(srcDir, "big.bin")
+	require.NoError(t, os.WriteFile(srcPath, make([]byte, 6), 0o644))
+
+	_, err = s.AdoptFile("big.bin", srcPath, "")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeding the")
+	// Rejected file must be left in place, not consumed.
+	assert.FileExists(t, srcPath)
+}
+
+func TestStager_AdoptFileMaxFilesLimitRejected(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStager(dir, 1024, 1, time.Hour, nil)
+	require.NoError(t, err)
+	defer s.Close()
+
+	_, err = s.Stage("a.txt", []byte("a"), "text/plain")
+	require.NoError(t, err)
+
+	srcDir := t.TempDir()
+	srcPath := filepath.Join(srcDir, "b.txt")
+	require.NoError(t, os.WriteFile(srcPath, []byte("b"), 0o644))
+
+	_, err = s.AdoptFile("b.txt", srcPath, "")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "maximum staged-file limit")
+}
+
+func TestStager_AdoptFileRejectsDirectory(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStager(dir, 1024, 10, time.Hour, nil)
+	require.NoError(t, err)
+	defer s.Close()
+
+	srcDir := t.TempDir()
+	_, err = s.AdoptFile("srcDir", srcDir, "")
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "directory")
+}
+
+func TestStager_MaxSize(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStager(dir, 12345, 10, time.Hour, nil)
+	require.NoError(t, err)
+	defer s.Close()
+
+	assert.Equal(t, int64(12345), s.MaxSize())
+}
+
 func TestCapabilityNote(t *testing.T) {
 	assert.NotEmpty(t, CapabilityNote("audio/mpeg"))
 	assert.NotEmpty(t, CapabilityNote("video/mp4"))

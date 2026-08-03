@@ -168,6 +168,89 @@ func TestManager_Upload_FileAppearsInWorkspace(t *testing.T) {
 	assert.Equal(t, "uploaded content\n", res.Stdout)
 }
 
+func TestManager_Download_RoundTrip(t *testing.T) {
+	sesCfg, sandboxCfg := requireDockerSession(t)
+	m := NewManager(sesCfg, sandboxCfg, nil)
+	defer m.Close()
+
+	sess := createAndCleanupSession(t, m)
+
+	res, err := m.Exec(context.Background(), sess.ID, LanguageBash,
+		`echo "generated content" > /workspace/output.txt`, 10)
+	require.NoError(t, err)
+	require.Equal(t, 0, res.ExitCode)
+
+	// Relative path, resolved against /workspace.
+	hostPath, err := m.Download(context.Background(), sess.ID, "output.txt", 1024*1024)
+	require.NoError(t, err)
+	defer os.RemoveAll(filepath.Dir(hostPath))
+
+	content, err := os.ReadFile(hostPath)
+	require.NoError(t, err)
+	assert.Equal(t, "generated content\n", string(content))
+}
+
+func TestManager_Download_AbsolutePath(t *testing.T) {
+	sesCfg, sandboxCfg := requireDockerSession(t)
+	m := NewManager(sesCfg, sandboxCfg, nil)
+	defer m.Close()
+
+	sess := createAndCleanupSession(t, m)
+
+	res, err := m.Exec(context.Background(), sess.ID, LanguageBash,
+		`echo "abs" > /workspace/abs.txt`, 10)
+	require.NoError(t, err)
+	require.Equal(t, 0, res.ExitCode)
+
+	hostPath, err := m.Download(context.Background(), sess.ID, "/workspace/abs.txt", 1024*1024)
+	require.NoError(t, err)
+	defer os.RemoveAll(filepath.Dir(hostPath))
+
+	content, err := os.ReadFile(hostPath)
+	require.NoError(t, err)
+	assert.Equal(t, "abs\n", string(content))
+}
+
+func TestManager_Download_RejectsDirectory(t *testing.T) {
+	sesCfg, sandboxCfg := requireDockerSession(t)
+	m := NewManager(sesCfg, sandboxCfg, nil)
+	defer m.Close()
+
+	sess := createAndCleanupSession(t, m)
+
+	_, err := m.Download(context.Background(), sess.ID, "/workspace", 1024*1024)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "directory")
+}
+
+func TestManager_Download_RejectsOversizedFileBeforeCopying(t *testing.T) {
+	sesCfg, sandboxCfg := requireDockerSession(t)
+	m := NewManager(sesCfg, sandboxCfg, nil)
+	defer m.Close()
+
+	sess := createAndCleanupSession(t, m)
+
+	res, err := m.Exec(context.Background(), sess.ID, LanguageBash,
+		`head -c 2048 /dev/zero > /workspace/big.bin`, 10)
+	require.NoError(t, err)
+	require.Equal(t, 0, res.ExitCode)
+
+	_, err = m.Download(context.Background(), sess.ID, "big.bin", 1024)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeding the")
+}
+
+func TestManager_Download_MissingPathErrors(t *testing.T) {
+	sesCfg, sandboxCfg := requireDockerSession(t)
+	m := NewManager(sesCfg, sandboxCfg, nil)
+	defer m.Close()
+
+	sess := createAndCleanupSession(t, m)
+
+	_, err := m.Download(context.Background(), sess.ID, "does-not-exist.txt", 1024*1024)
+	assert.Error(t, err)
+}
+
 func TestManager_Destroy_RemovesSession(t *testing.T) {
 	sesCfg, sandboxCfg := requireDockerSession(t)
 	m := NewManager(sesCfg, sandboxCfg, nil)

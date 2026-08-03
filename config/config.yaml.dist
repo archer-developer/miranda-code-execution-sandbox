@@ -86,8 +86,17 @@ sessions:
     # Default: 50MB (52428800).
     max_file_size_bytes: 52428800
 
-    # Maximum number of files that can be staged simultaneously across all
-    # callers. Prevents disk exhaustion.
+    # Maximum size of a single file fetched via download_file (files docker
+    # cp'd out of a session container), in bytes. Kept separate from
+    # max_file_size_bytes: generated media (a converted video or image) is
+    # often much larger than what gets uploaded in. Default: 200MB
+    # (209715200).
+    max_download_size_bytes: 209715200
+
+    # Maximum number of files that can be staged simultaneously. Uploads and
+    # downloads use two independent staging areas, each with this same cap —
+    # so the combined ceiling across both directions is 2x this value, not a
+    # single shared pool. Prevents disk exhaustion.
     max_staged_files: 20
 
     # A staged file not used (upload_file'd into a container) within this

@@ -122,8 +122,9 @@ interpreter process.
 In addition to ephemeral `execute_code` containers, the server supports
 **session-scoped containers**: long-lived Docker workspaces identified by a
 `session_id`. Sessions persist state across multiple `execute_in_session` calls
-(pip-installed packages, created files, environment) and accept file uploads
-via `upload_file`.
+(pip-installed packages, created files, environment), accept file uploads via
+`upload_file`, and return generated files via `download_file` (e.g. a video
+converted with `ffmpeg`, an image converted with `Pillow`).
 
 ### Tools
 
@@ -131,8 +132,14 @@ via `upload_file`.
 |---|---|
 | `create_session` | Starts a session container (`miranda-sess-<id>`, `sleep infinity`); returns `session_id` |
 | `upload_file` | Copies a pre-staged file (by `file_id`) into `/workspace/<filename>` inside the session |
+| `download_file` | Copies a file out of the session (via `docker cp`) into staging, for retrieval via `GET /files/{file_id}` |
 | `execute_in_session` | Runs code in the session via `docker exec`; state persists between calls |
 | `destroy_session` | Kills and removes the container; idle sweeper does this automatically after `idle_timeout_minutes` |
+
+Uploads and downloads use two independent `filestage.Stager` instances (see
+`internal/filestage`'s package doc), each with its own size limit
+(`max_file_size_bytes` vs `max_download_size_bytes`) and its own subdirectory
+under `storage_dir` — they never share IDs or a capacity counter.
 
 ### File upload flow
 
@@ -154,6 +161,39 @@ megabytes into the LLM context). Instead:
 
 3. **Staged files expire** after `ttl_minutes` (default 60) if not used, so
    callers don't need to clean up on error paths.
+
+### File download flow
+
+The reverse of upload, keeping the same "no file content in the LLM context"
+property:
+
+1. **Model calls `download_file`** with `{"session_id": "...", "path": "..."}`
+   (`path` is resolved relative to `/workspace` if it doesn't start with `/`).
+   The server first `docker exec`'s a `stat` inside the *running* container to
+   check the file's size and type — rejecting a directory or a file over
+   `sessions.staged_files.max_download_size_bytes` (default 200 MB) **before**
+   copying anything, so an oversized file doesn't cost a full `docker cp` just
+   to be discarded. It then `docker cp`'s the file into a host temp path and
+   moves it into the download `Stager`'s staging area, returning
+   `{"file_id": "...", ...}`.
+
+2. **Caller GETs `/files/{file_id}`** (bearer-auth-protected). The server
+   streams the staged file back with `Content-Type`/`Content-Disposition` set
+   from the detected MIME type and sanitized filename.
+
+3. **Staged files expire** after `ttl_minutes`, same as uploads — but unlike
+   upload's delete-after-use, a downloaded file is **not** deleted after its
+   first successful GET. A failed or retried HTTP transfer (network blip,
+   client crash mid-download) needs to be able to re-fetch the same
+   `file_id`; deleting on first GET would make that retry impossible until the
+   model re-ran `download_file` from scratch.
+
+`download_file` only applies to sessions, not ephemeral `execute_code`
+containers — those are `--rm`'d synchronously before the call returns, so
+there's no window afterward to `docker cp` anything out. It also only
+supports a single regular file per call, not a directory — a caller that
+needs multiple files back should `tar`/`zip` them first via
+`execute_in_session` and download the resulting archive.
 
 ### Security posture vs. ephemeral containers
 

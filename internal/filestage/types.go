@@ -1,16 +1,29 @@
-// Package filestage provides temporary on-disk staging for files uploaded to
-// the sandbox server before they are copied into session containers. Files are
-// stored on disk (not retained fully in memory) so large files don't exhaust
-// the process heap. Each file is referenced by an opaque ID that the MCP
-// client passes to the upload_file tool, and files are cleaned up automatically
-// by a background sweeper once their TTL expires.
+// Package filestage provides temporary on-disk staging for files moving
+// between the sandbox server and session containers, in both directions.
+// Files are stored on disk (not retained fully in memory) so large files
+// don't exhaust the process heap. Each file is referenced by an opaque ID,
+// and files are cleaned up automatically by a background sweeper once their
+// TTL expires. Two independent [Stager] instances are used — one for
+// uploads, one for downloads — so each direction gets its own size limit
+// (see config.StagedFilesConfig.MaxFileSizeBytes vs MaxDownloadSizeBytes)
+// without the two ever sharing IDs.
 //
-// The typical flow is:
+// The upload flow is:
 //  1. An MCP host (e.g. Miranda) POSTs the file to /files — the HTTP handler
 //     calls [Stager.Stage] and returns the file_id.
 //  2. The model calls the upload_file MCP tool with file_id and session_id.
 //  3. The tool calls [Stager.Get] to find the file, then copies it into the
 //     session container via docker cp, then calls [Stager.Delete].
+//
+// The download flow is the reverse:
+//  1. The model calls the download_file MCP tool with session_id and a path
+//     inside the container. The tool docker cp's the file to a host temp
+//     path, then calls [Stager.AdoptFile] to move it into staging and
+//     returns the resulting file_id.
+//  2. The MCP host GETs /files/{file_id} to fetch the bytes. Unlike upload,
+//     the staged file is NOT deleted after a successful GET — a client that
+//     needs to retry the download (e.g. after a network blip) can re-fetch
+//     the same file_id until the TTL sweeper removes it.
 package filestage
 
 import (

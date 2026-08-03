@@ -9,9 +9,11 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,9 +22,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/config"
+	"github.com/archer-developer/miranda-code-execution-sandbox/internal/filestage"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/httpserver"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/mcpserver"
 	"github.com/archer-developer/miranda-code-execution-sandbox/internal/sandbox"
+	"github.com/archer-developer/miranda-code-execution-sandbox/internal/sessions"
 )
 
 const testToken = "test-token"
@@ -43,9 +47,10 @@ func startTestServer(t *testing.T, executor sandbox.Executor, cfg config.Sandbox
 	t.Helper()
 	mcpSrv := mcpserver.New(executor, cfg, nil)
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
-	// nil fileHandler: file upload endpoint is not wired in integration tests
-	// (it requires a real filestage.Stager and sessions.Manager).
-	handler := httpserver.New(mcpHandler, nil, token)
+	// nil upload/download handlers: the file staging endpoints aren't wired in
+	// this helper (they require a real filestage.Stager and sessions.Manager)
+	// — see startSessionTestServer below for the test that does wire them up.
+	handler := httpserver.New(mcpHandler, nil, nil, token)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return srv
@@ -183,4 +188,127 @@ func TestServer_CallTool_RealDockerExecutor(t *testing.T) {
 	text, ok := res.Content[0].(*sdkmcp.TextContent)
 	require.True(t, ok)
 	assert.Contains(t, text.Text, "integration-ok")
+}
+
+// startSessionTestServer builds the same handler chain main.go wires up when
+// sessions.enabled — a real sessions.Manager plus two filestage.Stager
+// instances (uploads/downloads) and the GET /files/{id} download endpoint —
+// so download_file can be exercised end-to-end over the real wire. Skips if
+// Docker or the sandbox runtime image isn't available locally, same gate as
+// TestServer_CallTool_RealDockerExecutor.
+func startSessionTestServer(t *testing.T, token string) *httptest.Server {
+	t.Helper()
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("docker CLI not found on PATH, skipping")
+	}
+	sandboxCfg := config.Default().Sandbox
+	if err := exec.Command("docker", "image", "inspect", sandboxCfg.Image).Run(); err != nil {
+		t.Skipf("sandbox image %q not built locally (run `docker compose build sandbox`), skipping", sandboxCfg.Image)
+	}
+	sessCfg := config.Default().Sessions
+
+	mcpSrv := mcpserver.New(sandbox.NewRunner(sandboxCfg), sandboxCfg, nil)
+
+	storageDir := t.TempDir()
+	uploadStager, err := filestage.NewStager(
+		storageDir+"/uploads", sessCfg.StagedFiles.MaxFileSizeBytes, sessCfg.StagedFiles.MaxStagedFiles, time.Hour, nil)
+	require.NoError(t, err)
+	t.Cleanup(uploadStager.Close)
+	downloadStager, err := filestage.NewStager(
+		storageDir+"/downloads", sessCfg.StagedFiles.MaxDownloadSizeBytes, sessCfg.StagedFiles.MaxStagedFiles, time.Hour, nil)
+	require.NoError(t, err)
+	t.Cleanup(downloadStager.Close)
+
+	mgr := sessions.NewManager(sessCfg, sandboxCfg, nil)
+	t.Cleanup(mgr.Close)
+
+	mcpserver.RegisterSessionTools(mcpSrv, mgr, uploadStager, downloadStager, sessCfg, nil)
+
+	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
+	fileUploadHandler := mcpserver.NewFileUploadHandler(uploadStager, sessCfg.StagedFiles.MaxFileSizeBytes)
+	fileDownloadHandler := mcpserver.NewFileDownloadHandler(downloadStager, nil)
+	handler := httpserver.New(mcpHandler, fileUploadHandler, fileDownloadHandler, token)
+
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// extractField parses a "key: value" line out of a CallToolResult's text
+// content — the session tool handlers (internal/mcpserver/sessions.go)
+// format their results this way for readability, which doubles as an easy
+// way to pull out a specific field (e.g. session_id, file_id) in a test
+// without depending on StructuredContent's exact decoded Go type.
+func extractField(t *testing.T, res *sdkmcp.CallToolResult, key string) string {
+	t.Helper()
+	require.NotEmpty(t, res.Content)
+	text, ok := res.Content[0].(*sdkmcp.TextContent)
+	require.True(t, ok)
+	prefix := key + ": "
+	for _, line := range strings.Split(text.Text, "\n") {
+		if v, ok := strings.CutPrefix(line, prefix); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// TestServer_DownloadFile_EndToEnd exercises the full download_file flow
+// over the real wire: create_session -> execute_in_session (write a file)
+// -> download_file (docker cp + stage) -> a real authenticated HTTP GET to
+// /files/{file_id} -> byte-for-byte comparison against what was written
+// inside the container.
+func TestServer_DownloadFile_EndToEnd(t *testing.T) {
+	srv := startSessionTestServer(t, testToken)
+	session, err := connectClient(t, srv.URL+"/mcp", testToken)
+	require.NoError(t, err)
+
+	createRes, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name:      "create_session",
+		Arguments: json.RawMessage("{}"),
+	})
+	require.NoError(t, err)
+	require.False(t, createRes.IsError)
+	sessionID := extractField(t, createRes, "session_id")
+	require.NotEmpty(t, sessionID)
+	defer func() {
+		destroyArgs, _ := json.Marshal(map[string]any{"session_id": sessionID})
+		_, _ = session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+			Name: "destroy_session", Arguments: json.RawMessage(destroyArgs),
+		})
+	}()
+
+	execArgs, err := json.Marshal(map[string]any{
+		"session_id": sessionID,
+		"language":   "bash",
+		"code":       `echo "download-content" > /workspace/out.txt`,
+	})
+	require.NoError(t, err)
+	execRes, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name: "execute_in_session", Arguments: json.RawMessage(execArgs),
+	})
+	require.NoError(t, err)
+	require.False(t, execRes.IsError)
+
+	dlArgs, err := json.Marshal(map[string]any{"session_id": sessionID, "path": "out.txt"})
+	require.NoError(t, err)
+	dlRes, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name: "download_file", Arguments: json.RawMessage(dlArgs),
+	})
+	require.NoError(t, err)
+	require.False(t, dlRes.IsError)
+	fileID := extractField(t, dlRes, "file_id")
+	require.NotEmpty(t, fileID)
+
+	req, err := http.NewRequest(http.MethodGet, srv.URL+"/files/"+fileID, nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "download-content\n", string(body))
 }

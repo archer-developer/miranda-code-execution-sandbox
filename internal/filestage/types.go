@@ -54,19 +54,27 @@ func CapabilityNote(mimeType string) string {
 	mainType, _, _ := strings.Cut(mimeType, "/")
 	switch mainType {
 	case "audio":
-		return "ffmpeg (CLI) and faster-whisper (Python, for transcription) are " +
-			"pre-installed in the sandbox image, with the \"small\" model's " +
-			"weights already downloaded at build time — WhisperModel(\"small\") " +
-			"loads from local disk and needs no network, so it works in " +
-			"ephemeral execute_code containers too, not just sessions. IMPORTANT: " +
-			"pass compute_type=\"int8\" — on CPU the default compute type " +
-			"upcasts to float32 (~2x the memory) and will hit the container's " +
-			"memory limit. Example: `from faster_whisper import WhisperModel; " +
-			"WhisperModel(\"small\", compute_type=\"int8\").transcribe(\"<path>\")`. " +
-			"Other model sizes are not pre-cached and require network access " +
-			"(session containers only) to download on first use. " +
-			"pydub / soundfile / librosa are also available for lower-level " +
-			"signal processing but need `pip install` first."
+		return "For transcription, run the pre-baked helper instead of calling " +
+			"faster-whisper directly: `python3 /opt/scripts/transcribe.py <path>`. " +
+			"It already uses the compute_type/cpu_threads/beam_size settings " +
+			"that actually work within this sandbox's CPU and memory budget — " +
+			"hand-rolled WhisperModel(...) calls have repeatedly hit OOMs " +
+			"(default compute_type upcasts to float32 on CPU) or run far slower " +
+			"than the container's timeout allows. Works in ephemeral " +
+			"execute_code containers too, not just sessions, since the " +
+			"\"small\" model's weights are pre-cached on disk. For audio longer " +
+			"than roughly 60s, call it once per chunk with --start/--duration " +
+			"across multiple execute_in_session calls (it reports " +
+			"next_start/remaining_seconds each time, and appends to a " +
+			"transcript file so text accumulates across calls) rather than " +
+			"requesting one huge timeout_seconds — a single very long call is " +
+			"also bounded by your own transport-level deadline, which this " +
+			"service does not control. Run with --help for all options. Only " +
+			"the \"small\" model's weights are pre-cached for offline use; " +
+			"other sizes need network access (sessions only) to download on " +
+			"first use. ffmpeg (CLI) and pydub / soundfile / librosa are also " +
+			"available for lower-level signal processing but need `pip " +
+			"install` first (except ffmpeg, which is pre-installed)."
 	case "video":
 		return "ffmpeg (CLI) is pre-installed in the sandbox image for decoding " +
 			"frames or extracting audio. OpenCV can be added with pip install " +

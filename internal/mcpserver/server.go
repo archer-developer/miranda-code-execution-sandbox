@@ -68,7 +68,11 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig, logger *slog.Logge
 			"Prefer this over create_session whenever a single execution is " +
 			"enough — no setup or cleanup required. " +
 			"The sandbox has no network access, no access to any host " +
-			"filesystem, and nothing persists between calls.",
+			"filesystem, and nothing persists between calls. " +
+			"Check /opt/scripts/ (ls /opt/scripts/, then <script> --help) " +
+			"before hand-writing code for a common repeated task like audio " +
+			"transcription: a pre-installed script there has usually " +
+			"already been tuned to this sandbox's resource limits.",
 	}, newHandler(executor, cfg, logger))
 
 	return server

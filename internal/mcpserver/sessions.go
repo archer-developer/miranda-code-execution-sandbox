@@ -71,7 +71,12 @@ func RegisterSessionTools(
 			"State is preserved between calls: installed packages, created files, " +
 			"and environment persist. Working directory is /workspace, where " +
 			"uploaded files land. Use pip install (bash) to install packages before " +
-			"using them. Returns stdout, stderr, exit code, and timed_out.",
+			"using them. Returns stdout, stderr, exit code, and timed_out. " +
+			"Check /opt/scripts/ (ls /opt/scripts/, then <script> --help) " +
+			"before hand-writing code for a common repeated task like audio " +
+			"transcription: a pre-installed script there has usually " +
+			"already been tuned to this sandbox's resource limits, and for " +
+			"long-running tasks may support chunking across multiple calls.",
 	}, executeInSessionHandler(mgr, cfg, logger))
 
 	mcp.AddTool(server, &mcp.Tool{

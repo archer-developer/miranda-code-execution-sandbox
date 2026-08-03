@@ -91,6 +91,26 @@ type SessionsConfig struct {
 	// for this many minutes is automatically destroyed by the background
 	// sweeper. Default: 30.
 	IdleTimeoutMinutes int `yaml:"idle_timeout_minutes"`
+	// MemoryLimit/CPULimit are passed to `docker run --memory/--cpus` for
+	// session containers, deliberately separate from Sandbox.MemoryLimit/
+	// CPULimit rather than reusing them. Ephemeral execute_code containers
+	// run short, arbitrary snippets and are tuned conservatively (1 CPU);
+	// sessions run real compute workloads (e.g. faster-whisper transcription
+	// via execute_in_session) that benefit from more cores, and reusing the
+	// ephemeral budget silently throttled them — see the incident notes in
+	// CLAUDE.md's session security table. Defaults picked for the production
+	// host (Intel i5-3470, 4 physical cores, no Hyper-Threading, 7.2GB RAM):
+	// 2 CPUs lets one session's transcription run meaningfully faster than
+	// on 1 core while leaving 2 cores free for the host, Docker daemon, and
+	// Miranda; 1500m gives int8 "small" (~1g per docker/sandbox.Dockerfile's
+	// comment) headroom without reserving a large fraction of total RAM.
+	// sessions.max_concurrent (default 5) times this CPULimit can exceed the
+	// host's physical core count — that's fine, --cpus is a cgroup CFS quota
+	// (fair-share throttling under contention), not a reservation, and
+	// multiple simultaneously CPU-heavy sessions is an edge case for a
+	// single-user home-assistant deployment, not the steady state.
+	MemoryLimit string `yaml:"memory_limit"`
+	CPULimit    string `yaml:"cpu_limit"`
 	// StagedFiles configures the temporary on-disk staging area for files
 	// uploaded via POST /files before they are copied into containers.
 	StagedFiles StagedFilesConfig `yaml:"staged_files"`
@@ -138,6 +158,8 @@ func Default() Config {
 			Enabled:            true,
 			MaxConcurrent:      5,
 			IdleTimeoutMinutes: 30,
+			MemoryLimit:        "1500m",
+			CPULimit:           "2",
 			StagedFiles: StagedFilesConfig{
 				MaxFileSizeBytes: 50 * 1024 * 1024, // 50 MB
 				MaxStagedFiles:   20,
@@ -237,6 +259,12 @@ func (c Config) validateSessions() error {
 	}
 	if ses.IdleTimeoutMinutes < 1 {
 		return fmt.Errorf("config: sessions.idle_timeout_minutes must be at least 1")
+	}
+	if ses.MemoryLimit == "" {
+		return fmt.Errorf("config: sessions.memory_limit must not be empty")
+	}
+	if ses.CPULimit == "" {
+		return fmt.Errorf("config: sessions.cpu_limit must not be empty")
 	}
 	sf := ses.StagedFiles
 	if sf.MaxFileSizeBytes < 1 {

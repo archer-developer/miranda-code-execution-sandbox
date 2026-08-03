@@ -82,6 +82,20 @@ RUN python3 -c "from faster_whisper.utils import download_model; download_model(
 # `del os.environ["HF_HUB_OFFLINE"]` if that's ever needed.
 ENV HF_HUB_OFFLINE=1
 
+# /opt/scripts holds baked-in helpers for tasks that would otherwise need a
+# calling model to rediscover the right library calls/parameters from
+# scratch every time (see transcribe.py's docstring for a concrete example
+# of that going wrong in production). The whole docker/scripts/ directory is
+# copied as a unit — deliberately not one COPY per script — so adding a new
+# helper is just "drop a file in docker/scripts/", no Dockerfile edit needed.
+# a+rX (read+traverse, not writable) matches /opt/hf-cache's permissions
+# above: readable by uid 65532 in both ephemeral and session containers,
+# never writable at runtime. See CLAUDE.md's session security table and the
+# execute_code/execute_in_session tool descriptions (internal/mcpserver) for
+# how callers are told this directory exists.
+COPY docker/scripts/ /opt/scripts/
+RUN chmod -R a+rX /opt/scripts
+
 # uid/gid 65532 matches the --user flag every container invocation uses
 # (internal/sandbox/argv.go, internal/sessions/argv.go) — distroless's
 # conventional "nonroot" id, kept here for consistency even though this

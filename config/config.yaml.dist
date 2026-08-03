@@ -67,6 +67,20 @@ sessions:
   # minutes is automatically destroyed by the idle sweeper.
   idle_timeout_minutes: 30
 
+  # Passed to `docker run --memory/--cpus` for session containers —
+  # deliberately separate from sandbox.memory_limit/cpu_limit above, not
+  # reused from it. Sessions run real compute workloads via
+  # execute_in_session (e.g. faster-whisper transcription), which reusing
+  # the ephemeral 1-CPU budget throttled badly in practice. Defaults tuned
+  # for the production host (Intel i5-3470, 4 physical cores, no
+  # Hyper-Threading, 7.2GB RAM): 2 CPUs gives a session real speedup while
+  # leaving 2 cores for the host/Docker daemon/Miranda; 1500m gives int8
+  # "small" (~1g) headroom. Note sessions.max_concurrent (5) x this cpu_limit
+  # can exceed the host's core count — that's fine, --cpus is a fair-share
+  # quota, not a reservation. Adjust to match your own host's core count.
+  memory_limit: "1500m"
+  cpu_limit: "2"
+
   staged_files:
     # Maximum size of a single file uploaded via POST /files, in bytes.
     # Default: 50MB (52428800).

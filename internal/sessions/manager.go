@@ -97,7 +97,7 @@ func (m *Manager) Create(ctx context.Context) (Session, error) {
 	m.sessions[id] = &sessionEntry{Session: Session{ID: id, ContainerName: containerName}}
 	m.mu.Unlock()
 
-	args := sessionRunArgv(m.sandboxCfg, containerName)
+	args := sessionRunArgv(m.cfg, m.sandboxCfg, containerName)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	out, err := cmd.Output()
 	if err != nil {

@@ -27,16 +27,24 @@ import (
 //   - --cap-drop=ALL (no Linux capabilities)
 //   - --security-opt no-new-privileges
 //   - --memory / --memory-swap / --cpus / --pids-limit (resource caps)
-func sessionRunArgv(cfg config.SandboxConfig, containerName string) []string {
+//
+// --cpus and --memory come from sessionsCfg, not sandboxCfg: sessions run
+// real compute workloads (e.g. faster-whisper transcription) and get a
+// separate, more generous budget than ephemeral execute_code containers —
+// see SessionsConfig's doc comment in internal/config/config.go for why
+// reusing the ephemeral budget was a bug, not a simplification. Image and
+// PidsLimit are still shared with the ephemeral config since both container
+// types run the same runtime image and want the same process-count safety net.
+func sessionRunArgv(sessionsCfg config.SessionsConfig, sandboxCfg config.SandboxConfig, containerName string) []string {
 	return []string{
 		"run",
 		"--detach",
 		"--name", containerName,
 		"--pull=never",
-		"--cpus", cfg.CPULimit,
-		"--memory", cfg.MemoryLimit,
-		"--memory-swap", cfg.MemoryLimit, // equal to --memory: disables swap
-		"--pids-limit", strconv.Itoa(cfg.PidsLimit),
+		"--cpus", sessionsCfg.CPULimit,
+		"--memory", sessionsCfg.MemoryLimit,
+		"--memory-swap", sessionsCfg.MemoryLimit, // equal to --memory: disables swap
+		"--pids-limit", strconv.Itoa(sandboxCfg.PidsLimit),
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges",
 		"--user", "65532:65532",
@@ -47,7 +55,7 @@ func sessionRunArgv(cfg config.SandboxConfig, containerName string) []string {
 		"--ulimit", "nofile=1024:1024", // higher than ephemeral (256) for pip
 		"--ulimit", "nproc=128:128",
 		"--label", "managed-by=code-execution-sandbox-session",
-		cfg.Image,
+		sandboxCfg.Image,
 		"sleep", "infinity",
 	}
 }

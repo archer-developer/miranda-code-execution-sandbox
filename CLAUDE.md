@@ -148,7 +148,9 @@ megabytes into the LLM context). Instead:
    The server looks up the staged file by ID, validates size/MIME type, copies
    it into the container via `docker cp`, and deletes the staged copy.
    The tool response includes a `capability_note` for file types that require
-   additional libraries (e.g. `openai-whisper` for audio, `Pillow` for images).
+   additional libraries or tooling (e.g. audio files point at
+   `/opt/scripts/transcribe.py`, a baked-in `faster-whisper` wrapper — see
+   "Pre-installed scripts" below — `Pillow` for images).
 
 3. **Staged files expire** after `ttl_minutes` (default 60) if not used, so
    callers don't need to clean up on error paths.
@@ -167,7 +169,70 @@ container's stricter constraints.
 | `--user 65532:65532` | ✓ | ✓ | Same non-root uid |
 | `--cap-drop=ALL` | ✓ | ✓ | Same capability restrictions |
 | `--security-opt no-new-privileges` | ✓ | ✓ | Same |
-| `--memory/--cpus/--pids-limit` | ✓ | ✓ | Same resource caps |
+| `--pids-limit` | ✓ | ✓ | Same value, from `sandbox.pids_limit` |
+| `--memory/--cpus` | `sandbox.memory_limit`/`cpu_limit` (1g/1 CPU) | `sessions.memory_limit`/`cpu_limit` (1500m/2 CPU) | **Deliberately different, not shared** — see note below |
+
+**CPU/memory note**: sessions get their own, more generous resource budget
+(`sessions.memory_limit`/`cpu_limit` in config, separate fields from
+`sandbox.memory_limit`/`cpu_limit`) rather than reusing the ephemeral
+container's. This was a real production bug, not a hypothetical: ephemeral
+containers are tuned for short, arbitrary snippets (1 CPU is plenty), but
+sessions run genuine compute workloads through `execute_in_session` — e.g.
+faster-whisper transcription — and inheriting the 1-CPU ephemeral budget
+throttled these badly (a `cpu_threads=4` transcription call oversubscribed a
+1-core cgroup quota, making it slower than an unthrottled single thread would
+have been, and a 109s audio file still didn't finish inside a 300s timeout).
+Defaults (`cpu_limit: "2"`, `memory_limit: "1500m"`) are tuned for the
+production host (Intel i5-3470, 4 physical cores, no Hyper-Threading, 7.2GB
+RAM): 2 CPUs gives a session real speedup while leaving 2 cores for the
+host/Docker daemon/Miranda itself. Note `sessions.max_concurrent` (default 5)
+times `cpu_limit` can exceed the host's physical core count — that's fine,
+`--cpus` is a cgroup CFS fair-share quota, not a reservation, so worst case is
+throttling among simultaneously busy sessions, not a crash; concurrent
+CPU-heavy sessions are an edge case for a single-user home-assistant
+deployment, not the steady state. If you deploy this elsewhere, adjust both
+values to match that host's actual core count.
+
+### Pre-installed scripts (`/opt/scripts`)
+
+`docker/scripts/` on the host is copied wholesale into `/opt/scripts/` in
+the image (one `COPY docker/scripts/ /opt/scripts/` in `sandbox.Dockerfile`,
+not a line per file) — add a new script by dropping a file in that
+directory, no Dockerfile edit needed. It exists for tasks worth solving once
+in a real script rather than leaving every calling model to reinvent the
+right library calls and parameters per request — which is exactly what went
+wrong before this existed: a real transcription attempt tried
+`compute_type` default (OOMs on CPU), then `cpu_threads=4` under a 1-CPU
+cgroup quota (oversubscribed, throttled worse than 1 thread would have
+been), then `"tiny"` (not pre-baked, blocked by `HF_HUB_OFFLINE`), and never
+finished a 109s file even at a 300s timeout.
+
+**How a calling model learns these scripts exist** — two mechanisms, not
+one, because neither alone covers every case:
+- The `execute_code`/`execute_in_session` tool descriptions
+  (`internal/mcpserver/server.go`, `sessions.go`) carry a standing line
+  pointing at `/opt/scripts/` (`ls` it, then `<script> --help`). This is the
+  generic, always-visible path — it works even when no file was uploaded
+  through `upload_file` at all, and needs no update when a new script is
+  added.
+- `filestage.CapabilityNote` gives a specific, just-in-time pointer at the
+  moment it's most relevant: uploading an audio file's `capability_note`
+  names `/opt/scripts/transcribe.py` directly, rather than describing
+  `WhisperModel(...)` usage generically. Update this whenever a script's
+  purpose maps to a MIME type/file category, in addition to (not instead of)
+  the generic pointer above.
+
+**`transcribe.py`** (first script in the directory) wraps faster-whisper
+with the parameters known to actually work in this sandbox —
+`compute_type="int8"`, `cpu_threads` matching `sessions.cpu_limit` above,
+`beam_size=1`, `vad_filter=True`. It takes `--start`/`--duration` and
+appends each chunk's text to a transcript file in `/workspace`, reporting
+`next_start`/`remaining_seconds` so a caller can transcribe a long file as a
+sequence of `execute_in_session` calls (one per chunk) instead of one call
+with a very long `timeout_seconds` — the latter is also bounded by the
+*caller's own* transport-level deadline, which this service doesn't
+control, so it can fail even when the sandbox-side timeout would have been
+enough.
 
 **Network note**: session containers have unrestricted outbound internet access,
 not just access to PyPI. This is an intentional trade-off for the home

@@ -60,6 +60,28 @@ ENV HF_HOME=/opt/hf-cache
 RUN python3 -c "from faster_whisper.utils import download_model; download_model('small')" \
     && chmod -R a+rX /opt/hf-cache
 
+# HF_HUB_OFFLINE=1 is set only *after* the download above (it would block
+# that download entirely if set first). At runtime, huggingface_hub's
+# default behavior — even with a complete local snapshot — is to still try
+# an online freshness check before using the cache. In network-enabled
+# session containers that "succeeds" in reaching the network, then tries to
+# persist the re-resolved revision by writing to
+# hub/models--Systran--faster-whisper-small/refs/main, which fails with
+# EACCES: /opt/hf-cache is root-owned and only chmod'd a+rX (read-only for
+# uid 65532) above, deliberately, since nothing should be writing into a
+# baked-in model cache at runtime. huggingface_hub currently swallows that
+# specific write failure and falls back to the local snapshot, but that
+# still means every first model load in a session container pays for a
+# real network round-trip (slow/flaky network -> looks like a hang) purely
+# to reach a no-op. HF_HUB_OFFLINE=1 skips the online check altogether, so
+# loading "small" is fast, deterministic, and warning-free in both
+# ephemeral and session containers, matching the fact that its weights are
+# fully pre-baked and never need a freshness check. Trade-off: any *other*
+# model size a session tries to load via WhisperModel(...) can no longer
+# download on demand — session code can opt back in with
+# `del os.environ["HF_HUB_OFFLINE"]` if that's ever needed.
+ENV HF_HUB_OFFLINE=1
+
 # uid/gid 65532 matches the --user flag every container invocation uses
 # (internal/sandbox/argv.go, internal/sessions/argv.go) — distroless's
 # conventional "nonroot" id, kept here for consistency even though this

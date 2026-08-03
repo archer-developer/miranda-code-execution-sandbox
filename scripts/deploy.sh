@@ -44,6 +44,12 @@ ssh "$remote_host" "mkdir -p ~/${remote_dir}/docker ~/.config/systemd/user"
 scp -q "$build_out" "${remote_host}:~/${remote_dir}/${service_name}.new"
 scp -q docker-compose.yml "${remote_host}:~/${remote_dir}/docker-compose.yml"
 scp -q docker/sandbox.Dockerfile "${remote_host}:~/${remote_dir}/docker/sandbox.Dockerfile"
+# docker/scripts/ is a build-context dependency of sandbox.Dockerfile (COPY
+# docker/scripts/ /opt/scripts/), not just the Dockerfile itself, so it has
+# to be synced too — the remote copy is removed first so a script deleted
+# locally doesn't linger on the server after `scp -r`.
+ssh "$remote_host" "rm -rf ~/${remote_dir}/docker/scripts"
+scp -qr docker/scripts "${remote_host}:~/${remote_dir}/docker/scripts"
 scp -q "$unit_file" "${remote_host}:~/.config/systemd/user/${service_name}.service"
 
 echo "==> Rebuilding sandbox runtime image, installing and restarting on ${remote_host}"

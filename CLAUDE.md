@@ -225,14 +225,45 @@ one, because neither alone covers every case:
 **`transcribe.py`** (first script in the directory) wraps faster-whisper
 with the parameters known to actually work in this sandbox —
 `compute_type="int8"`, `cpu_threads` matching `sessions.cpu_limit` above,
-`beam_size=1`, `vad_filter=True`. It takes `--start`/`--duration` and
-appends each chunk's text to a transcript file in `/workspace`, reporting
-`next_start`/`remaining_seconds` so a caller can transcribe a long file as a
-sequence of `execute_in_session` calls (one per chunk) instead of one call
-with a very long `timeout_seconds` — the latter is also bounded by the
-*caller's own* transport-level deadline, which this service doesn't
-control, so it can fail even when the sandbox-side timeout would have been
-enough.
+`beam_size=1`, `vad_filter=True`. It chunks in `DEFAULT_CHUNK_SECONDS` (60s)
+pieces *by default*, even if the caller passes no `--start`/`--duration` at
+all — a lone `python3 transcribe.py <file>` on a long recording still only
+processes the first 60s and reports `next_start`/`remaining_seconds`,
+rather than one process attempting the whole file. Each invocation appends
+its chunk's text to a transcript file in `/workspace`, so a caller
+transcribes a long file as a sequence of `execute_in_session` calls (one
+per chunk, looping on `--start next_start` until `remaining_seconds` hits
+0) instead of one call with a very long `timeout_seconds` — the latter is
+also bounded by the *caller's own* transport-level deadline, which this
+service doesn't control, so it can fail even when the sandbox-side timeout
+would have been enough. Verified end-to-end on real (TTS-generated) speech
+against the deployed production image: a 90.4s file split into 30s chunks
+transcribed correctly across 4 sequential `docker exec` calls, with the
+expected trade-off that hard cuts at chunk boundaries can clip a word or
+two mid-sentence — an inherent cost of chunking, not a bug to fix.
+
+Chunk length is a real trade-off, not just "bigger is safer": each
+invocation is a **fresh process** (see the next paragraph for why), so
+smaller chunks mean paying that fixed ~15-20s model-load cost more often
+relative to actual transcription time. 60s was picked as a reasonable
+middle ground, not derived from a formula — revisit if production usage
+shows it's off in either direction.
+
+**Why the model reloads on every call**: `execute_in_session` runs code via
+`docker exec` (`internal/sessions/argv.go`'s `sessionExecArgv`) — each call
+starts a brand-new `python3` process inside the (already-running) session
+container. The *container* is long-lived, but nothing keeps a Python
+interpreter or the loaded `WhisperModel` object resident between calls;
+only the container's filesystem (`/workspace`) persists. So
+`WhisperModel(...)` gets reconstructed from disk on every invocation,
+whether that call transcribes 60s or 0.4s of audio. A persistent
+in-container daemon (load the model once, accept transcription requests
+over a local socket for subsequent calls) would avoid this, but isn't
+implemented — it adds real complexity (a process to keep alive across the
+idle sweeper, crash recovery, a request protocol) for a cost that's
+currently just ~15-20s per chunk, which a 60s default chunk length already
+amortizes reasonably. Don't add this without evidence the reload cost is
+actually the bottleneck in practice.
 
 **Network note**: session containers have unrestricted outbound internet access,
 not just access to PyPI. This is an intentional trade-off for the home

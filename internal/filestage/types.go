@@ -62,14 +62,15 @@ func CapabilityNote(mimeType string) string {
 			"(default compute_type upcasts to float32 on CPU) or run far slower " +
 			"than the container's timeout allows. Works in ephemeral " +
 			"execute_code containers too, not just sessions, since the " +
-			"\"small\" model's weights are pre-cached on disk. For audio longer " +
-			"than roughly 60s, call it once per chunk with --start/--duration " +
-			"across multiple execute_in_session calls (it reports " +
-			"next_start/remaining_seconds each time, and appends to a " +
-			"transcript file so text accumulates across calls) rather than " +
-			"requesting one huge timeout_seconds — a single very long call is " +
-			"also bounded by your own transport-level deadline, which this " +
-			"service does not control. Run with --help for all options. Only " +
+			"\"small\" model's weights are pre-cached on disk. It already " +
+			"chunks in 60s pieces by default and reports next_start/" +
+			"remaining_seconds, so for longer audio just keep calling it again " +
+			"with --start set to the reported next_start (via " +
+			"execute_in_session, since state — the transcript file it appends " +
+			"to — must persist between calls) instead of requesting one huge " +
+			"timeout_seconds — a single very long call is also bounded by your " +
+			"own transport-level deadline, which this service does not " +
+			"control. Run with --help for all options. Only " +
 			"the \"small\" model's weights are pre-cached for offline use; " +
 			"other sizes need network access (sessions only) to download on " +
 			"first use. ffmpeg (CLI) and pydub / soundfile / librosa are also " +

@@ -18,16 +18,15 @@ every caller to rediscover them:
     speedups on CPU, at some accuracy cost that's an acceptable trade for a
     sandbox this compute-constrained.
 
-For files longer than a single execute_in_session call can comfortably
-finish inside its timeout, use --start/--duration to transcribe one chunk
-at a time across multiple tool calls, rather than requesting a huge
-timeout_seconds for one call — a single very long docker exec is also
-bounded by the calling client's own transport-level deadline, not just the
-sandbox's, and that deadline is outside this service's control. Each
-invocation appends its chunk's text to --out (default: <audio>.txt) and
-reports how much of the file remains, so a caller can loop: read
-"remaining" from the output, issue the next call with the printed
---start, until remaining reaches 0.
+Chunks by default (DEFAULT_CHUNK_SECONDS below), even if the caller doesn't
+pass --start/--duration at all: a single very long docker exec is bounded
+not just by the sandbox's own timeout but by the calling client's own
+transport-level deadline too, which this service doesn't control, so one
+call attempting an entire long file is unsafe by default rather than an
+opt-in precaution. Each invocation appends its chunk's text to --out
+(default: <audio>.txt) and reports how much of the file remains, so a
+caller loops: read "remaining_seconds" from the output, issue the next call
+with the printed --start, until remaining_seconds reaches 0.
 """
 import argparse
 import os
@@ -37,6 +36,15 @@ import tempfile
 
 DEFAULT_MODEL = "small"
 CPU_THREADS = 2  # keep in sync with sessions.cpu_limit in config.yaml.dist
+# Default chunk length when --duration isn't given. Applies even on the
+# first call with no --start/--duration at all, so a caller who forgets to
+# chunk a long file still gets a bounded first chunk (plus a next_start to
+# continue from) instead of one process attempting the whole file — 60s
+# balances a handful of chunks per typical recording against per-call model
+# load overhead (~15-20s fixed cost per invocation, since each
+# execute_in_session call is a fresh process — see CLAUDE.md's "Pre-installed
+# scripts" section for why nothing keeps the model resident between calls).
+DEFAULT_CHUNK_SECONDS = 60.0
 
 
 def probe_duration(path: str) -> float:
@@ -75,10 +83,11 @@ def main() -> None:
     parser.add_argument("--start", type=float, default=0.0,
                          help="Start offset in seconds (default: 0)")
     parser.add_argument("--duration", type=float, default=None,
-                         help="Seconds to transcribe from --start (default: rest of "
-                              "file). Pass this for files longer than ~60s of audio, "
-                              "and call again with the --start this run reports as "
-                              "'next_start' until 'remaining_seconds' reaches 0")
+                         help=f"Seconds to transcribe from --start (default: "
+                              f"{DEFAULT_CHUNK_SECONDS:g}s, or whatever is left in the "
+                              "file if that's shorter). For files longer than the "
+                              "default, call again with the --start this run reports "
+                              "as 'next_start' until 'remaining_seconds' reaches 0")
     parser.add_argument("--out", default=None,
                          help="Transcript file to append this chunk's text to "
                               "(default: <audio>.txt next to the input file)")
@@ -86,7 +95,7 @@ def main() -> None:
 
     out_path = args.out or (args.audio + ".txt")
     total_duration = probe_duration(args.audio)
-    duration = args.duration if args.duration is not None else max(0.0, total_duration - args.start)
+    duration = args.duration if args.duration is not None else DEFAULT_CHUNK_SECONDS
     duration = min(duration, max(0.0, total_duration - args.start))
 
     if duration <= 0:

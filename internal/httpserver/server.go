@@ -1,7 +1,7 @@
 // Package httpserver wires the MCP Streamable HTTP handler and an
 // unauthenticated /healthz endpoint behind a single mux, with the MCP
-// endpoint and the optional /files upload/download endpoints both gated by
-// a bearer token.
+// endpoint and the optional /files download endpoint both gated by a bearer
+// token.
 package httpserver
 
 import (
@@ -14,27 +14,24 @@ import (
 // New builds the top-level HTTP handler:
 //   - GET /healthz — unauthenticated, checks the local Docker daemon.
 //   - /mcp — the MCP Streamable HTTP endpoint, bearer-auth-gated.
-//   - POST /files — optional file upload endpoint (bearer-auth-gated);
-//     pass nil to disable it (when sessions are disabled in config).
 //   - GET /files/{id} — optional file download endpoint (bearer-auth-gated),
 //     serving files staged by the download_file MCP tool; pass nil to
-//     disable it alongside fileUploadHandler.
+//     disable it (when sessions are disabled in config).
+//
+// There is deliberately no POST /files upload endpoint: upload_file fetches
+// a caller-hosted file_uri directly instead of having files pushed here —
+// see internal/filestage's package doc.
 //
 // token is the shared secret Miranda's mcp.servers[].token_env is configured
 // with on the client side.
-func New(mcpHandler, fileUploadHandler, fileDownloadHandler http.Handler, token string) http.Handler {
-	return newMux(mcpHandler, fileUploadHandler, fileDownloadHandler, token, dockerVersionCheck)
+func New(mcpHandler, fileDownloadHandler http.Handler, token string) http.Handler {
+	return newMux(mcpHandler, fileDownloadHandler, token, dockerVersionCheck)
 }
 
-func newMux(mcpHandler, fileUploadHandler, fileDownloadHandler http.Handler, token string, dockerCheck func(context.Context) error) http.Handler {
+func newMux(mcpHandler, fileDownloadHandler http.Handler, token string, dockerCheck func(context.Context) error) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthzHandler(dockerCheck))
 	mux.Handle("/mcp", requireBearerToken(token, mcpHandler))
-	if fileUploadHandler != nil {
-		// POST /files accepts a multipart file upload and returns a JSON
-		// file_id that can be passed to the upload_file MCP tool.
-		mux.Handle("POST /files", requireBearerToken(token, fileUploadHandler))
-	}
 	if fileDownloadHandler != nil {
 		// GET /files/{id} streams back a file staged by the download_file
 		// MCP tool, identified by the file_id that tool returned.

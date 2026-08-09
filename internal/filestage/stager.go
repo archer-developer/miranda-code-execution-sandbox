@@ -78,104 +78,19 @@ func (s *Stager) MaxSize() int64 {
 	return s.maxSize
 }
 
-// Stage stores data as filename in the staging directory and returns a
-// FileRecord describing the stored file. The MIME type is either taken from
-// declaredMIME (when it is a specific type, not "application/octet-stream") or
-// detected by sniffing the first 512 bytes.
-//
-// Returns an error if:
-//   - len(data) > maxSize (file too large)
-//   - the number of staged files is already at maxFiles (capacity limit)
-//   - the staging directory cannot be written
-func (s *Stager) Stage(filename string, data []byte, declaredMIME string) (FileRecord, error) {
-	// Sanitize filename: strip any directory components so a client-supplied
-	// name like "../../etc/cron.d/evil" can't escape the staging dir. Base of
-	// a cleaned path is always a single path element with no separators, but
-	// that element can still be ".." (e.g. filename == ".." itself), which
-	// would make the Join below resolve to fileDir's parent — reject that
-	// alongside the "" and "." cases already handled.
-	filename = filepath.Base(filepath.Clean(filename))
-	if filename == "" || filename == "." || filename == ".." {
-		filename = "upload"
+// SanitizeFilename strips any directory components from name so a
+// caller-supplied name (from a multipart upload, a docker cp source, or a
+// URI path segment) can't escape a destination directory via something like
+// "../../etc/cron.d/evil". filepath.Base of a cleaned path is always a
+// single path element with no separators, but that element can still be
+// ".." (e.g. name == ".." itself) — that, along with the "" and "." cases,
+// falls back to fallback instead.
+func SanitizeFilename(name, fallback string) string {
+	name = filepath.Base(filepath.Clean(name))
+	if name == "" || name == "." || name == ".." {
+		return fallback
 	}
-
-	if int64(len(data)) > s.maxSize {
-		return FileRecord{}, fmt.Errorf(
-			"filestage: file %q is %d bytes, exceeding the %d-byte limit",
-			filename, len(data), s.maxSize)
-	}
-
-	id := newStageID()
-
-	// Check the capacity limit and reserve this id's slot in the same
-	// critical section: checking, unlocking, and only inserting after the
-	// (slow) disk I/O below would let concurrent Stage calls all observe
-	// len(s.records) < s.maxFiles and all proceed, overshooting maxFiles.
-	// Reserving a placeholder now makes the count accurate for any
-	// concurrent caller immediately; it's replaced with the real record (or
-	// removed on error) once the write completes.
-	s.mu.Lock()
-	if len(s.records) >= s.maxFiles {
-		s.mu.Unlock()
-		return FileRecord{}, fmt.Errorf(
-			"filestage: at maximum staged-file limit (%d); destroy unused sessions or wait for TTL expiry",
-			s.maxFiles)
-	}
-	s.records[id] = &FileRecord{ID: id}
-	s.mu.Unlock()
-
-	fileDir := filepath.Join(s.dir, id)
-	if err := os.MkdirAll(fileDir, 0o755); err != nil {
-		s.mu.Lock()
-		delete(s.records, id)
-		s.mu.Unlock()
-		return FileRecord{}, fmt.Errorf("filestage: create dir for %s: %w", id, err)
-	}
-
-	path := filepath.Join(fileDir, filename)
-	// 0o644: world-readable so that docker cp'd files can be read by user 65532
-	// inside the container even though they're owned by the host deployer UID.
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		_ = os.RemoveAll(fileDir)
-		s.mu.Lock()
-		delete(s.records, id)
-		s.mu.Unlock()
-		return FileRecord{}, fmt.Errorf("filestage: write staged file: %w", err)
-	}
-
-	// Detect MIME type: prefer the caller-declared type when it's specific
-	// (not the generic "application/octet-stream" fallback). If it's generic
-	// or absent, sniff the first 512 bytes — http.DetectContentType never
-	// returns an error and always returns something usable.
-	mimeType := declaredMIME
-	if mimeType == "" || mimeType == "application/octet-stream" {
-		probe := data
-		if len(probe) > 512 {
-			probe = probe[:512]
-		}
-		mimeType = http.DetectContentType(probe)
-	}
-
-	rec := &FileRecord{
-		ID:        id,
-		Filename:  filename,
-		Path:      path,
-		Size:      int64(len(data)),
-		MIMEType:  mimeType,
-		CreatedAt: time.Now(),
-	}
-
-	s.mu.Lock()
-	s.records[id] = rec
-	s.mu.Unlock()
-
-	s.logger.Debug("filestage: staged file",
-		"id", id,
-		"filename", filename,
-		"size_bytes", rec.Size,
-		"mime_type", mimeType,
-	)
-	return *rec, nil
+	return name
 }
 
 // AdoptFile moves an already-on-disk file at srcPath into the staging
@@ -195,11 +110,7 @@ func (s *Stager) Stage(filename string, data []byte, declaredMIME string) (FileR
 // maxFiles capacity. On error, srcPath is left in place — the caller decides
 // whether to clean it up.
 func (s *Stager) AdoptFile(filename, srcPath, declaredMIME string) (FileRecord, error) {
-	// Sanitize filename the same way Stage does.
-	filename = filepath.Base(filepath.Clean(filename))
-	if filename == "" || filename == "." || filename == ".." {
-		filename = "download"
-	}
+	filename = SanitizeFilename(filename, "download")
 
 	info, err := os.Stat(srcPath)
 	if err != nil {
@@ -247,7 +158,7 @@ func (s *Stager) AdoptFile(filename, srcPath, declaredMIME string) (FileRecord, 
 
 	mimeType := declaredMIME
 	if mimeType == "" || mimeType == "application/octet-stream" {
-		mimeType = sniffMIME(path)
+		mimeType = SniffMIME(path)
 	}
 
 	rec := &FileRecord{
@@ -302,11 +213,10 @@ func moveFile(src, dst string) error {
 	return os.Remove(src)
 }
 
-// sniffMIME detects the MIME type of the file at path by reading its first
-// 512 bytes, mirroring the http.DetectContentType probe Stage uses on an
-// in-memory buffer. Falls back to the generic octet-stream type if the file
-// can't be opened (shouldn't happen — the caller just stat'd it).
-func sniffMIME(path string) string {
+// SniffMIME detects the MIME type of the file at path by reading its first
+// 512 bytes via http.DetectContentType. Falls back to the generic
+// octet-stream type if the file can't be opened.
+func SniffMIME(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return "application/octet-stream"

@@ -47,10 +47,10 @@ func startTestServer(t *testing.T, executor sandbox.Executor, cfg config.Sandbox
 	t.Helper()
 	mcpSrv := mcpserver.New(executor, cfg, nil)
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
-	// nil upload/download handlers: the file staging endpoints aren't wired in
-	// this helper (they require a real filestage.Stager and sessions.Manager)
-	// — see startSessionTestServer below for the test that does wire them up.
-	handler := httpserver.New(mcpHandler, nil, nil, token)
+	// nil download handler: the file download endpoint isn't wired in this
+	// helper (it requires a real filestage.Stager and sessions.Manager) — see
+	// startSessionTestServer below for the test that does wire it up.
+	handler := httpserver.New(mcpHandler, nil, token)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return srv
@@ -191,11 +191,11 @@ func TestServer_CallTool_RealDockerExecutor(t *testing.T) {
 }
 
 // startSessionTestServer builds the same handler chain main.go wires up when
-// sessions.enabled — a real sessions.Manager plus two filestage.Stager
-// instances (uploads/downloads) and the GET /files/{id} download endpoint —
-// so download_file can be exercised end-to-end over the real wire. Skips if
-// Docker or the sandbox runtime image isn't available locally, same gate as
-// TestServer_CallTool_RealDockerExecutor.
+// sessions.enabled — a real sessions.Manager plus the download filestage.Stager
+// and the GET /files/{id} download endpoint — so download_file (and, via a
+// caller-hosted fixture server, upload_file) can be exercised end-to-end over
+// the real wire. Skips if Docker or the sandbox runtime image isn't available
+// locally, same gate as TestServer_CallTool_RealDockerExecutor.
 func startSessionTestServer(t *testing.T, token string) *httptest.Server {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
@@ -209,25 +209,19 @@ func startSessionTestServer(t *testing.T, token string) *httptest.Server {
 
 	mcpSrv := mcpserver.New(sandbox.NewRunner(sandboxCfg), sandboxCfg, nil)
 
-	storageDir := t.TempDir()
-	uploadStager, err := filestage.NewStager(
-		storageDir+"/uploads", sessCfg.StagedFiles.MaxFileSizeBytes, sessCfg.StagedFiles.MaxStagedFiles, time.Hour, nil)
-	require.NoError(t, err)
-	t.Cleanup(uploadStager.Close)
 	downloadStager, err := filestage.NewStager(
-		storageDir+"/downloads", sessCfg.StagedFiles.MaxDownloadSizeBytes, sessCfg.StagedFiles.MaxStagedFiles, time.Hour, nil)
+		t.TempDir()+"/downloads", sessCfg.StagedFiles.MaxDownloadSizeBytes, sessCfg.StagedFiles.MaxStagedFiles, time.Hour, nil)
 	require.NoError(t, err)
 	t.Cleanup(downloadStager.Close)
 
 	mgr := sessions.NewManager(sessCfg, sandboxCfg, nil)
 	t.Cleanup(mgr.Close)
 
-	mcpserver.RegisterSessionTools(mcpSrv, mgr, uploadStager, downloadStager, sessCfg, nil)
+	mcpserver.RegisterSessionTools(mcpSrv, mgr, downloadStager, sessCfg, nil)
 
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
-	fileUploadHandler := mcpserver.NewFileUploadHandler(uploadStager, sessCfg.StagedFiles.MaxFileSizeBytes)
 	fileDownloadHandler := mcpserver.NewFileDownloadHandler(downloadStager, nil)
-	handler := httpserver.New(mcpHandler, fileUploadHandler, fileDownloadHandler, token)
+	handler := httpserver.New(mcpHandler, fileDownloadHandler, token)
 
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
@@ -311,4 +305,67 @@ func TestServer_DownloadFile_EndToEnd(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	assert.Equal(t, "download-content\n", string(body))
+}
+
+// TestServer_UploadFile_EndToEnd exercises the fetch-by-URI upload_file flow
+// (see internal/filestage's package doc for why it replaced the old
+// file_id/POST-/files design): a plain httptest.Server stands in for "a
+// caller hosting a file" (e.g. Miranda's GET /files/{id}), upload_file is
+// given that server's URL as file_uri, and the sandbox server is expected to
+// fetch the bytes itself and docker cp them into the session — verified by
+// cat'ing the file back out via execute_in_session.
+func TestServer_UploadFile_EndToEnd(t *testing.T) {
+	const wantContent = "upload-content\n"
+	fileSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte(wantContent))
+	}))
+	t.Cleanup(fileSrv.Close)
+
+	srv := startSessionTestServer(t, testToken)
+	session, err := connectClient(t, srv.URL+"/mcp", testToken)
+	require.NoError(t, err)
+
+	createRes, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name:      "create_session",
+		Arguments: json.RawMessage("{}"),
+	})
+	require.NoError(t, err)
+	require.False(t, createRes.IsError)
+	sessionID := extractField(t, createRes, "session_id")
+	require.NotEmpty(t, sessionID)
+	defer func() {
+		destroyArgs, _ := json.Marshal(map[string]any{"session_id": sessionID})
+		_, _ = session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+			Name: "destroy_session", Arguments: json.RawMessage(destroyArgs),
+		})
+	}()
+
+	ulArgs, err := json.Marshal(map[string]any{
+		"session_id": sessionID,
+		"file_uri":   fileSrv.URL + "/in.txt",
+	})
+	require.NoError(t, err)
+	ulRes, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name: "upload_file", Arguments: json.RawMessage(ulArgs),
+	})
+	require.NoError(t, err)
+	require.False(t, ulRes.IsError)
+	assert.Equal(t, "in.txt", extractField(t, ulRes, "filename"))
+	assert.Equal(t, "/workspace/in.txt", extractField(t, ulRes, "path"))
+
+	execArgs, err := json.Marshal(map[string]any{
+		"session_id": sessionID,
+		"language":   "bash",
+		"code":       "cat /workspace/in.txt",
+	})
+	require.NoError(t, err)
+	execRes, err := session.CallTool(context.Background(), &sdkmcp.CallToolParams{
+		Name: "execute_in_session", Arguments: json.RawMessage(execArgs),
+	})
+	require.NoError(t, err)
+	require.False(t, execRes.IsError)
+	execText, ok := execRes.Content[0].(*sdkmcp.TextContent)
+	require.True(t, ok)
+	assert.Contains(t, execText.Text, wantContent)
 }

@@ -2,12 +2,14 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,21 +24,19 @@ import (
 // RegisterSessionTools adds the five session-management MCP tools to server:
 //
 //   - create_session: starts a long-lived container workspace
-//   - upload_file: copies a previously-staged file (by file_id) into a session
+//   - upload_file: fetches a caller-hosted file by URI into a session
 //   - download_file: copies a file out of a session into staging, for GET /files/{id}
 //   - execute_in_session: runs code in a session container, preserving state
 //   - destroy_session: stops and removes a session container
 //
-// mgr, uploadStager, and downloadStager must be non-nil (caller should only
-// call this when sessions are enabled). uploadStager and downloadStager are
-// deliberately separate [filestage.Stager] instances — see filestage's
-// package doc — so uploads and downloads get independent size limits
-// (config.StagedFilesConfig.MaxFileSizeBytes vs MaxDownloadSizeBytes).
-// logger follows the same nil-falls-back-to-slog.Default() convention as New.
+// mgr and downloadStager must be non-nil (caller should only call this when
+// sessions are enabled). Unlike downloadStager, upload_file has no Stager of
+// its own — see filestage's package doc for why the upload path was changed
+// to fetch-by-URI instead of push-then-stage. logger follows the same
+// nil-falls-back-to-slog.Default() convention as New.
 func RegisterSessionTools(
 	server *mcp.Server,
 	mgr *sessions.Manager,
-	uploadStager *filestage.Stager,
 	downloadStager *filestage.Stager,
 	cfg config.SessionsConfig,
 	logger *slog.Logger,
@@ -64,14 +64,14 @@ func RegisterSessionTools(
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "upload_file",
-		Description: "Copy a previously-staged file (identified by file_id returned " +
-			"from POST /files) into a session container's /workspace directory. " +
-			"The file_id approach avoids putting large file contents into the LLM " +
-			"context: the caller uploads the file to POST /files out-of-band and " +
-			"only passes the small opaque file_id here. " +
+		Description: "Fetch a file the caller is hosting at file_uri and copy it into a " +
+			"session container's /workspace directory. This tool fetches the bytes " +
+			"itself via an HTTP GET — never pass file content directly as an " +
+			"argument (e.g. as base64) to this or any other tool; if you don't " +
+			"have a URI for the file, this tool cannot be used for it. " +
 			"Returns the path inside the container and any capability notes about " +
 			"what tools may be needed to process the file type.",
-	}, uploadFileHandler(mgr, uploadStager, cfg.StagedFiles, logger))
+	}, uploadFileHandler(mgr, cfg.StagedFiles, logger))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "download_file",
@@ -157,16 +157,16 @@ func createSessionHandler(mgr *sessions.Manager, logger *slog.Logger) mcp.ToolHa
 
 // ── upload_file ───────────────────────────────────────────────────────────────
 
-// UploadFileInput is upload_file's input schema. file_id comes from a prior
-// POST /files HTTP call; the file's bytes never travel through the MCP tool
-// call itself.
+// UploadFileInput is upload_file's input schema. FileURI is a URL the caller
+// (e.g. Miranda) is hosting the file's bytes at; this server fetches it
+// directly with an HTTP GET, so the file content never travels through the
+// MCP tool call itself. See internal/filestage's package doc for why this
+// replaced an earlier file_id/POST-/files design.
 type UploadFileInput struct {
 	// SessionID identifies the target session container.
 	SessionID string `json:"session_id" jsonschema:"The session_id returned by create_session."`
-	// FileID is the opaque identifier returned by POST /files. The server
-	// looks up the file on disk by this ID and copies it into the container —
-	// the file content never passes through the MCP tool call.
-	FileID string `json:"file_id" jsonschema:"The file_id returned by POST /files (the HTTP upload endpoint)."`
+	// FileURI is an http(s) URL this server fetches the file's bytes from.
+	FileURI string `json:"file_uri" jsonschema:"An http(s) URL this server can GET the file's bytes from — never the file's raw content itself."`
 }
 
 // UploadFileOutput is what upload_file returns on success.
@@ -188,7 +188,6 @@ type UploadFileOutput struct {
 
 func uploadFileHandler(
 	mgr *sessions.Manager,
-	stager *filestage.Stager,
 	sfCfg config.StagedFilesConfig,
 	logger *slog.Logger,
 ) mcp.ToolHandlerFor[UploadFileInput, UploadFileOutput] {
@@ -196,57 +195,46 @@ func uploadFileHandler(
 		if strings.TrimSpace(in.SessionID) == "" {
 			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: session_id must not be empty")
 		}
-		if strings.TrimSpace(in.FileID) == "" {
-			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: file_id must not be empty")
+		if strings.TrimSpace(in.FileURI) == "" {
+			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: file_uri must not be empty")
 		}
 
-		// Verify session exists before touching the file.
+		// Verify session exists before fetching anything.
 		if _, ok := mgr.Get(in.SessionID); !ok {
 			return nil, UploadFileOutput{}, fmt.Errorf(
 				"upload_file: session %q not found — it may have expired or been destroyed", in.SessionID)
 		}
 
-		// Look up staged file.
-		rec, err := stager.Get(in.FileID)
-		if err != nil {
-			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: %w", err)
-		}
-
-		// Defense-in-depth: re-validate size even though the HTTP handler
-		// already enforced it — the config limit could have changed between
-		// when the file was staged and now (unlikely but possible on reload).
-		if rec.Size > sfCfg.MaxFileSizeBytes {
-			stager.Delete(in.FileID)
-			return nil, UploadFileOutput{}, fmt.Errorf(
-				"upload_file: file %q is %d bytes, exceeding the %d-byte limit",
-				rec.Filename, rec.Size, sfCfg.MaxFileSizeBytes)
-		}
-
 		start := time.Now()
-		containerPath, err := mgr.Upload(ctx, in.SessionID, rec.Filename, rec.Path)
+		tempPath, filename, mimeType, err := fetchFileToTemp(ctx, in.FileURI, sfCfg.MaxFileSizeBytes)
+		if err != nil {
+			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: %w", err)
+		}
+		defer os.RemoveAll(filepath.Dir(tempPath))
+
+		containerPath, err := mgr.Upload(ctx, in.SessionID, filename, tempPath)
 		if err != nil {
 			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: %w", err)
 		}
 
-		// File successfully copied — remove the staged copy so it doesn't
-		// accumulate on disk. TTL sweeper would clean it up eventually, but
-		// deleting now is cheaper and avoids confusion if the same file_id is
-		// accidentally reused.
-		stager.Delete(in.FileID)
+		info, err := os.Stat(tempPath)
+		if err != nil {
+			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: stat fetched file: %w", err)
+		}
 
-		note := filestage.CapabilityNote(rec.MIMEType)
+		note := filestage.CapabilityNote(mimeType)
 		out := UploadFileOutput{
 			Path:           containerPath,
-			Filename:       rec.Filename,
-			SizeBytes:      rec.Size,
-			MIMEType:       rec.MIMEType,
+			Filename:       filename,
+			SizeBytes:      info.Size(),
+			MIMEType:       mimeType,
 			CapabilityNote: note,
 		}
-		logger.Debug("upload_file: copied to container",
+		logger.Debug("upload_file: fetched and copied to container",
 			"session_id", in.SessionID,
-			"file_id", in.FileID,
+			"file_uri", in.FileURI,
 			"container_path", containerPath,
-			"size_bytes", rec.Size,
+			"size_bytes", out.SizeBytes,
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
 
@@ -260,6 +248,91 @@ func uploadFileHandler(
 		}
 		return result, out, nil
 	}
+}
+
+// uploadFetchTimeout bounds how long upload_file will wait on the GET to
+// fileURI, independent of the calling context's own deadline (which may be
+// absent or very long) — a slow or hanging caller-hosted endpoint shouldn't
+// be able to tie up a session-tool call indefinitely.
+const uploadFetchTimeout = 30 * time.Second
+
+// fetchFileToTemp GETs fileURI and writes the response body to a new file
+// under a fresh temp directory, returning that file's path, a sanitized
+// filename, and a MIME type. The caller owns the returned temp directory and
+// must remove it (e.g. via os.RemoveAll(filepath.Dir(path))) once done.
+//
+// The response body is capped at maxSizeBytes: fetchFileToTemp reads at most
+// one byte past the limit so it can distinguish "exactly at the limit" from
+// "over it" without ever buffering more than maxSizeBytes+1 bytes to disk.
+func fetchFileToTemp(ctx context.Context, fileURI string, maxSizeBytes int64) (tempPath, filename, mimeType string, err error) {
+	parsed, err := url.Parse(fileURI)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", "", "", fmt.Errorf("file_uri must be a valid http(s) URL, got %q", fileURI)
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, uploadFetchTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, fileURI, nil)
+	if err != nil {
+		return "", "", "", fmt.Errorf("build request for %s: %w", fileURI, err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", "", "", fmt.Errorf("fetch %s: %w", fileURI, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", fmt.Errorf("fetch %s: unexpected status %s", fileURI, resp.Status)
+	}
+
+	filename = filenameFromResponse(resp, parsed)
+
+	tempDir, err := os.MkdirTemp("", "sandbox-upload-*")
+	if err != nil {
+		return "", "", "", fmt.Errorf("create temp dir: %w", err)
+	}
+	destPath := filepath.Join(tempDir, filename)
+
+	out, err := os.Create(destPath)
+	if err != nil {
+		os.RemoveAll(tempDir)
+		return "", "", "", fmt.Errorf("create temp file: %w", err)
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(resp.Body, maxSizeBytes+1))
+	closeErr := out.Close()
+	if copyErr != nil {
+		os.RemoveAll(tempDir)
+		return "", "", "", fmt.Errorf("download body of %s: %w", fileURI, copyErr)
+	}
+	if closeErr != nil {
+		os.RemoveAll(tempDir)
+		return "", "", "", fmt.Errorf("write temp file: %w", closeErr)
+	}
+	if n > maxSizeBytes {
+		os.RemoveAll(tempDir)
+		return "", "", "", fmt.Errorf(
+			"file at %s exceeds the %d-byte limit", fileURI, maxSizeBytes)
+	}
+
+	mimeType = resp.Header.Get("Content-Type")
+	if mimeType == "" || mimeType == "application/octet-stream" {
+		mimeType = filestage.SniffMIME(destPath)
+	}
+
+	return destPath, filename, mimeType, nil
+}
+
+// filenameFromResponse picks a sanitized filename for a fetched file:
+// Content-Disposition's filename param when present and parseable, otherwise
+// the last path segment of the request URL, falling back to "upload" if
+// neither yields anything usable.
+func filenameFromResponse(resp *http.Response, u *url.URL) string {
+	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+		if _, params, err := mime.ParseMediaType(cd); err == nil && params["filename"] != "" {
+			return filestage.SanitizeFilename(params["filename"], "upload")
+		}
+	}
+	return filestage.SanitizeFilename(path.Base(u.Path), "upload")
 }
 
 // ── download_file ─────────────────────────────────────────────────────────────
@@ -276,8 +349,8 @@ type DownloadFileInput struct {
 
 // DownloadFileOutput is what download_file returns on success. The file's
 // bytes are NOT included — the caller retrieves them with a separate
-// authenticated GET /files/{file_id} HTTP request, mirroring how POST /files
-// keeps upload_file's file content out of the LLM context.
+// authenticated GET /files/{file_id} HTTP request, keeping file content out
+// of the LLM context the same way upload_file's fetch-by-URI design does.
 type DownloadFileOutput struct {
 	// FileID identifies the staged file for the follow-up GET /files/{file_id}.
 	FileID string `json:"file_id"`
@@ -532,91 +605,14 @@ func destroySessionHandler(mgr *sessions.Manager, logger *slog.Logger) mcp.ToolH
 
 // ── /files HTTP handler ───────────────────────────────────────────────────────
 
-// fileUploadResponse is the JSON body returned by POST /files.
-type fileUploadResponse struct {
-	FileID    string `json:"file_id"`
-	Filename  string `json:"filename"`
-	SizeBytes int64  `json:"size_bytes"`
-	MIMEType  string `json:"mime_type"`
-}
-
-// multipartMemoryThreshold is the maxMemory passed to ParseMultipartForm —
-// deliberately small and independent of maxFileSizeBytes, so any file near
-// the size limit gets spooled to a temp file on disk by the multipart parser
-// itself rather than fully buffered in memory. Reading it back out via
-// io.ReadAll below then holds only that one in-memory copy, not a second
-// full copy on top of what ParseMultipartForm already buffered.
-const multipartMemoryThreshold = 1 << 20 // 1MB
-
-// NewFileUploadHandler returns an http.Handler for POST /files that accepts
-// a multipart/form-data upload (field name "file") and stages the file via
-// stager. The response is JSON with file_id, filename, size_bytes, and
-// mime_type. The file_id is what callers pass to the upload_file MCP tool.
-//
-// maxBodyBytes is enforced as an http.MaxBytesReader limit on the request
-// body; it should be set to maxFileSizeBytes + a small overhead for the
-// multipart framing.
-func NewFileUploadHandler(stager *filestage.Stager, maxFileSizeBytes int64) http.Handler {
-	// Add headroom over the per-file limit for multipart framing overhead
-	// (boundary, headers, etc.) — 64KB is generous for that.
-	maxBodyBytes := maxFileSizeBytes + 64*1024
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Cap the request body so an oversized upload is rejected before the
-		// entire body is read into memory.
-		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-
-		if err := r.ParseMultipartForm(multipartMemoryThreshold); err != nil {
-			http.Error(w, fmt.Sprintf("POST /files: parse multipart form: %v", err), http.StatusBadRequest)
-			return
-		}
-
-		file, header, err := r.FormFile("file")
-		if err != nil {
-			http.Error(w, "POST /files: missing \"file\" field in multipart form", http.StatusBadRequest)
-			return
-		}
-		defer file.Close()
-
-		// io.ReadAll correctly surfaces any read error (e.g. a spooled temp
-		// file hiccup) as a failed request. The previous hand-rolled loop
-		// broke out on ANY non-nil error from Read, not just io.EOF, which
-		// silently staged truncated content as though the upload had
-		// succeeded.
-		data, err := io.ReadAll(file)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("POST /files: read uploaded file: %v", err), http.StatusBadRequest)
-			return
-		}
-
-		// Stage the file. Stage enforces the per-file size limit independently,
-		// so if the multipart body contained multiple files the limit still
-		// applies per-file, not just to the aggregate body.
-		rec, err := stager.Stage(header.Filename, data, header.Header.Get("Content-Type"))
-		if err != nil {
-			http.Error(w, fmt.Sprintf("POST /files: %v", err), http.StatusRequestEntityTooLarge)
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(fileUploadResponse{
-			FileID:    rec.ID,
-			Filename:  rec.Filename,
-			SizeBytes: rec.Size,
-			MIMEType:  rec.MIMEType,
-		})
-	})
-}
-
 // NewFileDownloadHandler returns an http.Handler for GET /files/{id} that
 // streams a file staged by the download_file MCP tool back to the caller.
 // The id path parameter is the file_id download_file returned.
 //
-// Unlike POST /files' upload_file counterpart, the staged file is NOT
-// deleted after a successful GET — see filestage's package doc: a caller
-// that needs to retry the download (e.g. after a network blip) can re-fetch
-// the same file_id until the TTL sweeper removes it.
+// The staged file is NOT deleted after a successful GET — see filestage's
+// package doc: a caller that needs to retry the download (e.g. after a
+// network blip) can re-fetch the same file_id until the TTL sweeper removes
+// it.
 //
 // logger records a mid-stream io.Copy failure (e.g. a disk read error, or
 // the client disconnecting) — by the time streaming starts, headers are

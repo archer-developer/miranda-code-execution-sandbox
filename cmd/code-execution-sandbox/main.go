@@ -7,9 +7,11 @@
 //
 // When sessions.enabled (default: true), it also starts a session manager and
 // registers five additional MCP tools (create_session, upload_file,
-// download_file, execute_in_session, destroy_session) plus POST /files and
-// GET /files/{id} HTTP endpoints for staging files before upload into, and
-// after download out of, session containers.
+// download_file, execute_in_session, destroy_session) plus a GET /files/{id}
+// HTTP endpoint for retrieving files staged after download out of a session
+// container. upload_file has no matching upload HTTP endpoint — it fetches a
+// caller-hosted file_uri directly instead of having files pushed here, see
+// internal/filestage's package doc.
 package main
 
 import (
@@ -175,26 +177,17 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	runner := sandbox.NewRunner(cfg.Sandbox)
 	server := mcpserver.New(runner, cfg.Sandbox, logger)
 
-	// Session manager and file stagers — wired up only when sessions are
-	// enabled. nil handlers mean POST /files / GET /files/{id} are not
-	// registered (httpserver.New checks each independently).
-	//
-	// Two separate Stager instances (uploads vs downloads) under two
-	// subdirectories of the same StorageDir: they need independent size
-	// limits (MaxFileSizeBytes vs MaxDownloadSizeBytes — see
-	// config.StagedFilesConfig's doc comment on why generated media
-	// downloads get a larger default), and separate subdirectories keep
-	// their opaque IDs from ever colliding on disk.
-	var fileUploadHandler, fileDownloadHandler http.Handler
+	// Session manager and the download file stager — wired up only when
+	// sessions are enabled. A nil fileDownloadHandler means GET /files/{id}
+	// is not registered (httpserver.New checks it independently). There is
+	// no upload-side Stager: upload_file fetches a caller-hosted file_uri
+	// directly instead of having files staged here — see
+	// internal/filestage's package doc.
+	var fileDownloadHandler http.Handler
 	if cfg.Sessions.Enabled {
 		sfCfg := cfg.Sessions.StagedFiles
 		ttl := time.Duration(sfCfg.TTLMinutes) * time.Minute
 
-		uploadStager, err := filestage.NewStager(
-			filepath.Join(sfCfg.StorageDir, "uploads"), sfCfg.MaxFileSizeBytes, sfCfg.MaxStagedFiles, ttl, logger)
-		if err != nil {
-			return fmt.Errorf("main: init upload file stager: %w", err)
-		}
 		downloadStager, err := filestage.NewStager(
 			filepath.Join(sfCfg.StorageDir, "downloads"), sfCfg.MaxDownloadSizeBytes, sfCfg.MaxStagedFiles, ttl, logger)
 		if err != nil {
@@ -203,8 +196,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 		mgr := sessions.NewManager(cfg.Sessions, cfg.Sandbox, logger)
 
-		mcpserver.RegisterSessionTools(server, mgr, uploadStager, downloadStager, cfg.Sessions, logger)
-		fileUploadHandler = mcpserver.NewFileUploadHandler(uploadStager, sfCfg.MaxFileSizeBytes)
+		mcpserver.RegisterSessionTools(server, mgr, downloadStager, cfg.Sessions, logger)
 		fileDownloadHandler = mcpserver.NewFileDownloadHandler(downloadStager, logger)
 
 		logger.Info("sessions enabled",
@@ -218,13 +210,12 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		defer func() {
 			logger.Info("sessions: shutting down — destroying all active sessions")
 			mgr.Close()
-			uploadStager.Close()
 			downloadStager.Close()
 		}()
 	}
 
 	mcpHandler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil)
-	handler := httpserver.New(mcpHandler, fileUploadHandler, fileDownloadHandler, token)
+	handler := httpserver.New(mcpHandler, fileDownloadHandler, token)
 	httpServer := &http.Server{Addr: cfg.HTTPAddr, Handler: handler}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -46,9 +46,9 @@ MCP client --Streamable HTTP--> httpserver (bearer auth) --> mcpserver
                   fresh, --rm'd, network-isolated     miranda-sess-<id> container
                   ephemeral container                 (network-enabled, writable /workspace)
 
-File upload (out-of-band):
-  HTTP caller --> POST /files (bearer auth) --> filestage.Stager --> file_id
-  LLM model   --> upload_file tool (file_id) --> sessions.Manager.Upload --> docker cp
+File upload (out-of-band, caller hosts the bytes — this server pulls, it never accepts a push):
+  Caller (e.g. Miranda) hosts the file at some http(s) URI and hands the LLM that URI
+  LLM model --> upload_file tool (file_uri) --> mcpserver GETs file_uri itself --> sessions.Manager.Upload --> docker cp
 ```
 
 **The orchestrator (this Go binary) runs host-native, not in Docker.**
@@ -131,41 +131,52 @@ converted with `ffmpeg`, an image converted with `Pillow`).
 | Tool | What it does |
 |---|---|
 | `create_session` | Starts a session container (`miranda-sess-<id>`, `sleep infinity`); returns `session_id` |
-| `upload_file` | Copies a pre-staged file (by `file_id`) into `/workspace/<filename>` inside the session |
+| `upload_file` | Fetches a caller-hosted `file_uri` over HTTP and copies the bytes into `/workspace/<filename>` inside the session |
 | `download_file` | Copies a file out of the session (via `docker cp`) into staging, for retrieval via `GET /files/{file_id}` |
 | `execute_in_session` | Runs code in the session via `docker exec`; state persists between calls |
 | `destroy_session` | Kills and removes the container; idle sweeper does this automatically after `idle_timeout_minutes` |
 
-Uploads and downloads use two independent `filestage.Stager` instances (see
-`internal/filestage`'s package doc), each with its own size limit
-(`max_file_size_bytes` vs `max_download_size_bytes`) and its own subdirectory
-under `storage_dir` — they never share IDs or a capacity counter.
+Only the download direction uses a `filestage.Stager` (see
+`internal/filestage`'s package doc) — its size limit is
+`max_download_size_bytes`, its files live under `storage_dir`. Upload has no
+Stager: `upload_file` fetches straight into a short-lived temp file that's
+removed once the `docker cp` into the session completes, capped by
+`max_file_size_bytes`.
 
 ### File upload flow
 
-File content never travels through MCP tool calls (which would put potentially
-megabytes into the LLM context). Instead:
+File content never travels through MCP tool calls (which would put
+potentially megabytes into the LLM context, and previously led to an LLM
+hallucinating file bytes it didn't actually have — see the design rationale
+in `internal/filestage`'s package doc and Miranda's
+`docs/file-staging-refactor.md`). Instead, the caller (typically Miranda)
+hosts the file itself and hands the model a URI:
 
-1. **Caller POSTs to `/files`** (bearer-auth-protected HTTP endpoint) with a
-   `multipart/form-data` body. The server stages the file on disk under
-   `sessions.staged_files.storage_dir` and returns `{"file_id": "...", ...}`.
-   File size is capped at `sessions.staged_files.max_file_size_bytes` (default 50 MB).
+1. **Caller hosts the file** at some `http(s)` URI reachable from this
+   server (e.g. Miranda's `GET /files/{id}`, unauthenticated by design — see
+   that repo's docs) and includes the URI in what it sends the model.
 
-2. **Model calls `upload_file`** with `{"session_id": "...", "file_id": "..."}`.
-   The server looks up the staged file by ID, validates size/MIME type, copies
-   it into the container via `docker cp`, and deletes the staged copy.
+2. **Model calls `upload_file`** with `{"session_id": "...", "file_uri":
+   "..."}`. The server itself performs the `GET` against `file_uri` (bounded
+   by a fixed internal timeout, independent of the tool call's own context
+   deadline), streams the response body into a temp file capped at
+   `sessions.staged_files.max_file_size_bytes` (default 50 MB), then copies
+   that temp file into the container via `docker cp` and removes it. The
+   filename comes from the response's `Content-Disposition` header if
+   present, otherwise the URI's last path segment; the MIME type comes from
+   `Content-Type`, falling back to sniffing the first 512 bytes.
    The tool response includes a `capability_note` for file types that require
    additional libraries or tooling (e.g. audio files point at
    `/opt/scripts/transcribe.py`, a baked-in `faster-whisper` wrapper — see
    "Pre-installed scripts" below — `Pillow` for images).
 
-3. **Staged files expire** after `ttl_minutes` (default 60) if not used, so
-   callers don't need to clean up on error paths.
+There is deliberately no tool anywhere in this server that accepts raw file
+bytes as an argument — not even the old `file_id`/`POST /files` staging
+handshake, which still left an `upload_file(data=...)`-shaped hole open for a
+model to hallucinate into. Fetching bytes is now structurally the server's
+job, never the model's.
 
 ### File download flow
-
-The reverse of upload, keeping the same "no file content in the LLM context"
-property:
 
 1. **Model calls `download_file`** with `{"session_id": "...", "path": "..."}`
    (`path` is resolved relative to `/workspace` if it doesn't start with `/`).
@@ -181,12 +192,12 @@ property:
    streams the staged file back with `Content-Type`/`Content-Disposition` set
    from the detected MIME type and sanitized filename.
 
-3. **Staged files expire** after `ttl_minutes`, same as uploads — but unlike
-   upload's delete-after-use, a downloaded file is **not** deleted after its
-   first successful GET. A failed or retried HTTP transfer (network blip,
-   client crash mid-download) needs to be able to re-fetch the same
-   `file_id`; deleting on first GET would make that retry impossible until the
-   model re-ran `download_file` from scratch.
+3. **Staged downloads expire** after `ttl_minutes` (default 60) — but a
+   downloaded file is **not** deleted after its first successful GET. A
+   failed or retried HTTP transfer (network blip, client crash mid-download)
+   needs to be able to re-fetch the same `file_id`; deleting on first GET
+   would make that retry impossible until the model re-ran `download_file`
+   from scratch.
 
 `download_file` only applies to sessions, not ephemeral `execute_code`
 containers — those are `--rm`'d synchronously before the call returns, so

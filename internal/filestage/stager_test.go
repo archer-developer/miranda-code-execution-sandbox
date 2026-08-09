@@ -10,39 +10,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStager_StageAndGet(t *testing.T) {
-	dir := t.TempDir()
-	s, err := NewStager(dir, 10*1024*1024, 10, time.Hour, nil)
-	require.NoError(t, err)
-	defer s.Close()
-
-	data := []byte("hello, world")
-	rec, err := s.Stage("test.txt", data, "text/plain")
-	require.NoError(t, err)
-	assert.NotEmpty(t, rec.ID)
-	assert.Equal(t, "test.txt", rec.Filename)
-	assert.Equal(t, int64(len(data)), rec.Size)
-	assert.Equal(t, "text/plain", rec.MIMEType)
-	assert.FileExists(t, rec.Path)
-
-	got, err := s.Get(rec.ID)
-	require.NoError(t, err)
-	assert.Equal(t, rec.ID, got.ID)
-	assert.Equal(t, "test.txt", got.Filename)
-
-	// Verify actual content on disk.
-	content, err := os.ReadFile(got.Path)
-	require.NoError(t, err)
-	assert.Equal(t, data, content)
-}
-
 func TestStager_DeleteRemovesFile(t *testing.T) {
 	dir := t.TempDir()
 	s, err := NewStager(dir, 10*1024*1024, 10, time.Hour, nil)
 	require.NoError(t, err)
 	defer s.Close()
 
-	rec, err := s.Stage("del.txt", []byte("bye"), "text/plain")
+	rec, err := s.AdoptFile("del.txt", writeTempFile(t, "bye"), "text/plain")
 	require.NoError(t, err)
 	path := rec.Path
 
@@ -59,38 +33,11 @@ func TestStager_DeleteIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	rec, err := s.Stage("x.txt", []byte("x"), "text/plain")
+	rec, err := s.AdoptFile("x.txt", writeTempFile(t, "x"), "text/plain")
 	require.NoError(t, err)
 
 	s.Delete(rec.ID)
 	s.Delete(rec.ID) // should not panic
-}
-
-func TestStager_FileTooLargeRejected(t *testing.T) {
-	dir := t.TempDir()
-	s, err := NewStager(dir, 10, 10, time.Hour, nil)
-	require.NoError(t, err)
-	defer s.Close()
-
-	_, err = s.Stage("big.bin", make([]byte, 11), "application/octet-stream")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "exceeding the")
-}
-
-func TestStager_MaxFilesLimitRejected(t *testing.T) {
-	dir := t.TempDir()
-	s, err := NewStager(dir, 1*1024*1024, 2, time.Hour, nil)
-	require.NoError(t, err)
-	defer s.Close()
-
-	_, err = s.Stage("a.txt", []byte("a"), "text/plain")
-	require.NoError(t, err)
-	_, err = s.Stage("b.txt", []byte("b"), "text/plain")
-	require.NoError(t, err)
-	// Third file should fail.
-	_, err = s.Stage("c.txt", []byte("c"), "text/plain")
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "maximum staged-file limit")
 }
 
 func TestStager_GetUnknownIDErrors(t *testing.T) {
@@ -103,14 +50,22 @@ func TestStager_GetUnknownIDErrors(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestStager_SanitizesFilename(t *testing.T) {
+func TestSanitizeFilename(t *testing.T) {
+	// Path traversal attempt: should be reduced to just "evil" by filepath.Base.
+	assert.Equal(t, "evil", SanitizeFilename("../../etc/evil", "fallback"))
+	assert.Equal(t, "name.txt", SanitizeFilename("name.txt", "fallback"))
+	assert.Equal(t, "fallback", SanitizeFilename("", "fallback"))
+	assert.Equal(t, "fallback", SanitizeFilename(".", "fallback"))
+	assert.Equal(t, "fallback", SanitizeFilename("..", "fallback"))
+}
+
+func TestStager_AdoptFileSanitizesFilename(t *testing.T) {
 	dir := t.TempDir()
 	s, err := NewStager(dir, 1*1024*1024, 10, time.Hour, nil)
 	require.NoError(t, err)
 	defer s.Close()
 
-	// Path traversal attempt: should be reduced to just "evil" by filepath.Base.
-	rec, err := s.Stage("../../etc/evil", []byte("x"), "text/plain")
+	rec, err := s.AdoptFile("../../etc/evil", writeTempFile(t, "x"), "text/plain")
 	require.NoError(t, err)
 	assert.Equal(t, "evil", rec.Filename)
 	// File must not escape the staging directory.
@@ -124,7 +79,7 @@ func TestStager_MIMEDetectionFallback(t *testing.T) {
 	defer s.Close()
 
 	// When declaredMIME is empty, it should be sniffed.
-	rec, err := s.Stage("hello.txt", []byte("hello world this is plain text"), "")
+	rec, err := s.AdoptFile("hello.txt", writeTempFile(t, "hello world this is plain text"), "")
 	require.NoError(t, err)
 	assert.Contains(t, rec.MIMEType, "text/")
 }
@@ -138,7 +93,7 @@ func TestStager_TTLSweeperRemovesExpired(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	rec, err := s.Stage("expire.txt", []byte("bye"), "text/plain")
+	rec, err := s.AdoptFile("expire.txt", writeTempFile(t, "bye"), "text/plain")
 	require.NoError(t, err)
 	path := rec.Path
 
@@ -200,7 +155,7 @@ func TestStager_AdoptFileMaxFilesLimitRejected(t *testing.T) {
 	require.NoError(t, err)
 	defer s.Close()
 
-	_, err = s.Stage("a.txt", []byte("a"), "text/plain")
+	_, err = s.AdoptFile("a.txt", writeTempFile(t, "a"), "text/plain")
 	require.NoError(t, err)
 
 	srcDir := t.TempDir()
@@ -231,6 +186,16 @@ func TestStager_MaxSize(t *testing.T) {
 	defer s.Close()
 
 	assert.Equal(t, int64(12345), s.MaxSize())
+}
+
+// writeTempFile writes content to a new file under a fresh t.TempDir() and
+// returns its path — a source file for AdoptFile, which (unlike the old
+// Stage) always takes ownership of an on-disk file rather than a []byte.
+func writeTempFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "src")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+	return path
 }
 
 func TestCapabilityNote(t *testing.T) {

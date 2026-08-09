@@ -78,7 +78,7 @@ type SandboxConfig struct {
 type SessionsConfig struct {
 	// Enabled controls whether the session management MCP tools (create_session,
 	// upload_file, execute_in_session, destroy_session) are registered and
-	// whether the /files HTTP upload endpoint is available.
+	// whether the GET /files/{id} HTTP download endpoint is available.
 	// Default: true.
 	Enabled bool `yaml:"enabled"`
 	// MaxConcurrent caps the number of simultaneously live session containers.
@@ -111,19 +111,23 @@ type SessionsConfig struct {
 	// single-user home-assistant deployment, not the steady state.
 	MemoryLimit string `yaml:"memory_limit"`
 	CPULimit    string `yaml:"cpu_limit"`
-	// StagedFiles configures the temporary on-disk staging area for files
-	// uploaded via POST /files before they are copied into containers.
+	// StagedFiles configures upload_file's fetch size limit and the
+	// temporary on-disk staging area used for files downloaded out of
+	// session containers.
 	StagedFiles StagedFilesConfig `yaml:"staged_files"`
 }
 
-// StagedFilesConfig controls the temporary file staging area used by the
-// upload_file MCP tool. Files are staged on disk (not in memory) so large
-// files don't exhaust the process heap. A file's ID is opaque to callers;
-// it's returned by POST /files and passed to upload_file.
+// StagedFilesConfig controls both the upload_file MCP tool's size limit and
+// the temporary file staging area used by download_file. There is only one
+// filestage.Stager involved (for downloads) — upload_file has no staging
+// area of its own: it fetches the caller-supplied file_uri directly into a
+// short-lived temp file that's removed as soon as the docker cp into the
+// session container completes, rather than sitting in a Stager with a TTL.
+// See internal/filestage's package doc for why the upload path works this
+// way.
 type StagedFilesConfig struct {
-	// MaxFileSizeBytes is the maximum size of a single uploaded file.
-	// Enforced at the HTTP layer (POST /files) and again in upload_file as
-	// defense-in-depth. Default: 50MB.
+	// MaxFileSizeBytes is the maximum size of a single file upload_file will
+	// fetch from a caller-supplied file_uri. Default: 50MB.
 	MaxFileSizeBytes int64 `yaml:"max_file_size_bytes"`
 	// MaxDownloadSizeBytes is the maximum size of a single file fetched via
 	// download_file (files docker cp'd out of a session container). Kept
@@ -131,19 +135,16 @@ type StagedFilesConfig struct {
 	// generated media (a converted video or image) is routinely much larger
 	// than what gets uploaded in. Default: 200MB.
 	MaxDownloadSizeBytes int64 `yaml:"max_download_size_bytes"`
-	// MaxStagedFiles caps the number of files that can be staged at once,
-	// preventing disk exhaustion. Uploads and downloads use two independent
-	// filestage.Stager instances (see that package's doc comment), each
-	// constructed with this same value — so the practical ceiling across both
-	// directions combined is 2×MaxStagedFiles, not a single shared pool of
-	// this size. Default: 20 (per direction).
+	// MaxStagedFiles caps the number of downloaded files that can be staged
+	// at once (awaiting their GET /files/{id}), preventing disk exhaustion.
+	// Default: 20.
 	MaxStagedFiles int `yaml:"max_staged_files"`
-	// TTLMinutes: a staged file that has not been used (upload_file'd into a
-	// container) within this many minutes is removed by the sweeper.
+	// TTLMinutes: a staged download that has not been fetched via GET
+	// /files/{id} within this many minutes is removed by the sweeper.
 	// Default: 60.
 	TTLMinutes int `yaml:"ttl_minutes"`
-	// StorageDir is where staged files are written, relative to the process's
-	// working directory. Default: "data/staged-files".
+	// StorageDir is where staged downloads are written, relative to the
+	// process's working directory. Default: "data/staged-files".
 	StorageDir string `yaml:"storage_dir"`
 }
 

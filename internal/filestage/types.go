@@ -1,29 +1,31 @@
-// Package filestage provides temporary on-disk staging for files moving
-// between the sandbox server and session containers, in both directions.
-// Files are stored on disk (not retained fully in memory) so large files
-// don't exhaust the process heap. Each file is referenced by an opaque ID,
-// and files are cleaned up automatically by a background sweeper once their
-// TTL expires. Two independent [Stager] instances are used — one for
-// uploads, one for downloads — so each direction gets its own size limit
-// (see config.StagedFilesConfig.MaxFileSizeBytes vs MaxDownloadSizeBytes)
-// without the two ever sharing IDs.
+// Package filestage provides temporary on-disk staging for files copied out
+// of session containers (download_file), plus the MIME-detection and
+// filename-sanitization helpers shared by the upload path. Files are stored
+// on disk (not retained fully in memory) so large files don't exhaust the
+// process heap. Each staged file is referenced by an opaque ID and cleaned
+// up automatically by a background sweeper once its TTL expires.
 //
-// The upload flow is:
-//  1. An MCP host (e.g. Miranda) POSTs the file to /files — the HTTP handler
-//     calls [Stager.Stage] and returns the file_id.
-//  2. The model calls the upload_file MCP tool with file_id and session_id.
-//  3. The tool calls [Stager.Get] to find the file, then copies it into the
-//     session container via docker cp, then calls [Stager.Delete].
+// There is deliberately no upload-side counterpart to [Stager] anymore: an
+// earlier design had callers POST file bytes to this server, which staged
+// them here for upload_file to pick up. That push model made it possible
+// for a model to instead hallucinate raw file bytes into some *other* tool's
+// arguments — see ../../CLAUDE.md and Miranda's
+// docs/file-staging-refactor.md for the incident that motivated dropping it.
+// Now Miranda (or any MCP host) hosts the file itself and hands the model a
+// URI; upload_file (internal/mcpserver/sessions.go) fetches that URI
+// directly with an HTTP GET into a temp file and docker cp's it into the
+// session — no local staging area, no opaque upload file_id, and no tool
+// anywhere that accepts raw file bytes as an argument.
 //
-// The download flow is the reverse:
+// The download flow is unchanged and still uses [Stager]:
 //  1. The model calls the download_file MCP tool with session_id and a path
 //     inside the container. The tool docker cp's the file to a host temp
 //     path, then calls [Stager.AdoptFile] to move it into staging and
 //     returns the resulting file_id.
-//  2. The MCP host GETs /files/{file_id} to fetch the bytes. Unlike upload,
-//     the staged file is NOT deleted after a successful GET — a client that
-//     needs to retry the download (e.g. after a network blip) can re-fetch
-//     the same file_id until the TTL sweeper removes it.
+//  2. The MCP host GETs /files/{file_id} to fetch the bytes. The staged file
+//     is NOT deleted after a successful GET — a client that needs to retry
+//     the download (e.g. after a network blip) can re-fetch the same
+//     file_id until the TTL sweeper removes it.
 package filestage
 
 import (

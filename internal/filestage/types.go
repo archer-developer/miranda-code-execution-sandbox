@@ -96,21 +96,19 @@ func CapabilityNote(mimeType string) string {
 			"frames or extracting audio. OpenCV can be added with pip install " +
 			"opencv-python-headless if frame-level processing in Python is needed."
 	case "image":
-		return "Image files can be processed with Pillow (pip install Pillow) " +
+		return "Image files can be processed with Pillow " +
 			"or OpenCV (pip install opencv-python-headless). Standard library " +
 			"struct/bytes access works for raw pixel data."
 	}
 	switch {
 	case strings.Contains(mimeType, "pdf"):
-		return "PDF files can be parsed with pypdf (pip install pypdf) " +
+		return "PDF files can be parsed with pre-installed pypdf " +
 			"or pdfplumber (pip install pdfplumber) for text/table extraction."
 	case strings.Contains(mimeType, "msword"),
 		strings.Contains(mimeType, "officedocument.wordprocessingml"):
-		return "Word documents (.docx) can be processed with python-docx " +
-			"(pip install python-docx)."
+		return "Word documents (.docx) can be processed with pre-installed python-docx "
 	case strings.Contains(mimeType, "officedocument.spreadsheetml"):
-		return "Excel files (.xlsx) can be processed with openpyxl " +
-			"(pip install openpyxl) or pandas (pip install pandas openpyxl)."
+		return "Excel files (.xlsx) can be processed with pre-installed openpyxl or pandas (pip install pandas)."
 	}
 	return ""
 }

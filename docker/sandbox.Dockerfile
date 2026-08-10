@@ -14,14 +14,31 @@
 # packages that would widen the attack surface.
 FROM python:3.12-slim
 
-# curl and ffmpeg are baked into the image (not pip/apt-installed per-call)
-# because both need real binaries on PATH, not just Python packages, and
-# session containers can't apt-get install at runtime (non-root user 65532,
-# no sudo — see internal/filestage/types.go's CapabilityNote). ffmpeg in
-# particular is what faster-whisper (installed below) shells out to for
-# audio decoding.
+# Core command-line tools, ffmpeg, and PDF-generation runtime dependencies are
+# baked into the image rather than apt-installed per call/session: session
+# containers run as non-root uid 65532 with no sudo, and ephemeral execute_code
+# containers are read-only and network-isolated. ffmpeg is needed by
+# faster-whisper for audio decoding; the font/fontconfig and Cairo/Pango/GDK
+# packages make common Python PDF stacks (for example HTML/CSS renderers and
+# ReportLab-style generators) work offline with Cyrillic-capable fonts.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends bash coreutils curl ffmpeg \
+    && apt-get install -y --no-install-recommends \
+        bash \
+        coreutils \
+        curl \
+        ffmpeg \
+        fontconfig \
+        fonts-dejavu \
+        fonts-liberation \
+        fonts-noto-core \
+        fonts-noto-extra \
+        libcairo2 \
+        libffi8 \
+        libgdk-pixbuf-2.0-0 \
+        libpango-1.0-0 \
+        libpangocairo-1.0-0 \
+        shared-mime-info \
+    && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
 # faster-whisper (CTranslate2-based Whisper reimplementation, notably lighter
@@ -29,7 +46,20 @@ RUN apt-get update \
 # installed here, as root, into the system site-packages — not left to
 # per-call `pip install --user`, so it works from ephemeral --read-only
 # execute_code containers too, not just writable session containers.
-RUN pip install --no-cache-dir faster-whisper
+#
+# PDF-generation libraries are installed for the same reason: ephemeral
+# containers are network-isolated/read-only and session containers run as
+# non-root. reportlab covers direct PDF generation, weasyprint covers HTML/CSS
+# to PDF using the Cairo/Pango/fontconfig packages installed above, pypdf covers
+# common PDF manipulation, and pillow covers image handling.
+RUN pip install --no-cache-dir \
+    faster-whisper \
+    reportlab \
+    weasyprint \
+    pypdf \
+    pillow \
+    python-docx \
+    openpyxl
 
 # HF_HOME fixes the Hugging Face cache to a known, image-baked path rather
 # than the default "~/.cache/huggingface" — which would resolve differently

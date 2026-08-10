@@ -44,7 +44,7 @@ CPU_THREADS = 2  # keep in sync with sessions.cpu_limit in config.yaml.dist
 # load overhead (~15-20s fixed cost per invocation, since each
 # execute_in_session call is a fresh process — see CLAUDE.md's "Pre-installed
 # scripts" section for why nothing keeps the model resident between calls).
-DEFAULT_CHUNK_SECONDS = 60.0
+DEFAULT_CHUNK_SECONDS = 120.0
 
 
 def probe_duration(path: str) -> float:

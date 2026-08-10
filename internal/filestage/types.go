@@ -78,7 +78,7 @@ func CapabilityNote(mimeType string) string {
 			"than the container's timeout allows. Works in ephemeral " +
 			"execute_code containers too, not just sessions, since the " +
 			"\"small\" model's weights are pre-cached on disk. It already " +
-			"chunks in 60s pieces by default and reports next_start/" +
+			"chunks in 120s pieces by default and reports next_start/" +
 			"remaining_seconds, so for longer audio just keep calling it again " +
 			"with --start set to the reported next_start (via " +
 			"execute_in_session, since state — the transcript file it appends " +

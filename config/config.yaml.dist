@@ -32,8 +32,8 @@ sandbox:
   # Used when a call doesn't specify timeout_seconds. max_timeout_seconds is
   # the hard ceiling every request is clamped to, regardless of what it asks
   # for.
-  default_timeout_seconds: 10
-  max_timeout_seconds: 60
+  default_timeout_seconds: 180
+  max_timeout_seconds: 300
 
   # Caps on submitted code size and each of captured stdout/stderr, in bytes.
   max_code_bytes: 65536

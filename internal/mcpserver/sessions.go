@@ -33,12 +33,16 @@ import (
 // sessions are enabled). Unlike downloadStager, upload_file has no Stager of
 // its own — see filestage's package doc for why the upload path was changed
 // to fetch-by-URI instead of push-then-stage. logger follows the same
-// nil-falls-back-to-slog.Default() convention as New.
+// nil-falls-back-to-slog.Default() convention as New. publicURL is this
+// server's own externally-reachable MCP endpoint URL (config.Config.PublicURL,
+// e.g. "http://192.168.1.50:8788/mcp") — may be empty, in which case
+// download_file omits its file_uri field; see filesBaseURL.
 func RegisterSessionTools(
 	server *mcp.Server,
 	mgr *sessions.Manager,
 	downloadStager *filestage.Stager,
 	cfg config.SessionsConfig,
+	publicURL string,
 	logger *slog.Logger,
 ) {
 	if logger == nil {
@@ -81,11 +85,13 @@ func RegisterSessionTools(
 			"relative to /workspace, or an absolute path). Only a single regular " +
 			"file is supported, not a directory — tar/zip a directory first via " +
 			"execute_in_session if you need to return multiple files. " +
-			"Returns a file_id; the caller must then make an authenticated HTTP " +
-			"GET request to /files/<file_id> on this MCP server to fetch the actual " +
-			"bytes — file content never travels through this tool call itself, " +
-			"the same way upload_file avoids putting file content in the LLM context.",
-	}, downloadFileHandler(mgr, downloadStager, logger))
+			"Returns a file_id (and, when this server is configured with a public " +
+			"URL, a ready-to-fetch file_uri too); the caller must then make an " +
+			"authenticated HTTP GET request to /files/<file_id> on this MCP server " +
+			"to fetch the actual bytes — file content never travels through this " +
+			"tool call itself, the same way upload_file avoids putting file content " +
+			"in the LLM context.",
+	}, downloadFileHandler(mgr, downloadStager, publicURL, logger))
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "execute_in_session",
@@ -354,6 +360,13 @@ type DownloadFileInput struct {
 type DownloadFileOutput struct {
 	// FileID identifies the staged file for the follow-up GET /files/{file_id}.
 	FileID string `json:"file_id"`
+	// FileURI is the complete, externally-reachable URL for the same file
+	// (filesBaseURL(publicURL) + "/" + FileID) — omitted when the server
+	// has no configured public_url. Callers that already know this
+	// server's own URL-suffix convention can keep using the bare FileID;
+	// this exists for generic callers (e.g. Miranda's URL-rooted-at-/files
+	// download detector) that expect a ready-to-fetch address instead.
+	FileURI string `json:"file_uri,omitempty"`
 	// Filename is the sanitized base name of the downloaded file.
 	Filename string `json:"filename"`
 	// SizeBytes is the file's size.
@@ -362,9 +375,23 @@ type DownloadFileOutput struct {
 	MIMEType string `json:"mime_type"`
 }
 
+// filesBaseURL derives the base URL for this server's GET /files/{id}
+// endpoint from its own MCP endpoint URL, by replacing a trailing "/mcp"
+// with "/files" — the same suffix convention Miranda's mcp.servers[].url
+// and this server's own httpserver mux (/mcp, /files/{id}) already share.
+// Returns "" when publicURL is unset, so callers can treat that as "no
+// file_uri available" rather than emitting a host-less, unusable URL.
+func filesBaseURL(publicURL string) string {
+	if publicURL == "" {
+		return ""
+	}
+	return strings.TrimSuffix(publicURL, "/mcp") + "/files"
+}
+
 func downloadFileHandler(
 	mgr *sessions.Manager,
 	downloadStager *filestage.Stager,
+	publicURL string,
 	logger *slog.Logger,
 ) mcp.ToolHandlerFor[DownloadFileInput, DownloadFileOutput] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in DownloadFileInput) (*mcp.CallToolResult, DownloadFileOutput, error) {
@@ -391,8 +418,14 @@ func downloadFileHandler(
 			return nil, DownloadFileOutput{}, fmt.Errorf("download_file: %w", err)
 		}
 
+		var fileURI string
+		if base := filesBaseURL(publicURL); base != "" {
+			fileURI = base + "/" + rec.ID
+		}
+
 		out := DownloadFileOutput{
 			FileID:    rec.ID,
+			FileURI:   fileURI,
 			Filename:  rec.Filename,
 			SizeBytes: rec.Size,
 			MIMEType:  rec.MIMEType,
@@ -405,11 +438,20 @@ func downloadFileHandler(
 			"duration_ms", time.Since(start).Milliseconds(),
 		)
 
+		// file_uri is inserted between file_id and filename only when
+		// known — Miranda's existing plain-text parser reads each line by
+		// its "key: " prefix, not by fixed position, so an extra line here
+		// doesn't disturb the file_id/filename/size_bytes/mime_type fields
+		// it already relies on.
+		var fileURILine string
+		if out.FileURI != "" {
+			fileURILine = fmt.Sprintf("file_uri: %s\n", out.FileURI)
+		}
 		text := fmt.Sprintf(
-			"file_id: %s\nfilename: %s\nsize_bytes: %d\nmime_type: %s\n"+
+			"file_id: %s\n%sfilename: %s\nsize_bytes: %d\nmime_type: %s\n"+
 				"To retrieve the file content, make an authenticated HTTP GET request "+
 				"to /files/%s (Authorization: Bearer <token>) on this MCP server's host.",
-			out.FileID, out.Filename, out.SizeBytes, out.MIMEType, out.FileID,
+			out.FileID, fileURILine, out.Filename, out.SizeBytes, out.MIMEType, out.FileID,
 		)
 		result := &mcp.CallToolResult{
 			Content: []mcp.Content{&mcp.TextContent{Text: text}},

@@ -217,7 +217,7 @@ func startSessionTestServer(t *testing.T, token string) *httptest.Server {
 	mgr := sessions.NewManager(sessCfg, sandboxCfg, nil)
 	t.Cleanup(mgr.Close)
 
-	mcpserver.RegisterSessionTools(mcpSrv, mgr, downloadStager, sessCfg, nil)
+	mcpserver.RegisterSessionTools(mcpSrv, mgr, downloadStager, sessCfg, "", nil)
 
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
 	fileDownloadHandler := mcpserver.NewFileDownloadHandler(downloadStager, nil)

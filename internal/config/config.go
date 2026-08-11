@@ -14,11 +14,24 @@ import (
 // have a value set in Default() so a missing or partial config.yaml still
 // yields a fully runnable, safely-bounded configuration.
 type Config struct {
-	HTTPAddr     string         `yaml:"http_addr"`
-	AuthTokenEnv string         `yaml:"auth_token_env"`
-	Sandbox      SandboxConfig  `yaml:"sandbox"`
-	Sessions     SessionsConfig `yaml:"sessions"`
-	Logging      LoggingConfig  `yaml:"logging"`
+	HTTPAddr     string `yaml:"http_addr"`
+	AuthTokenEnv string `yaml:"auth_token_env"`
+	// PublicURL is this server's own externally-reachable MCP endpoint
+	// URL — the same value an operator puts in Miranda's
+	// mcp.servers[].url for this service, e.g.
+	// "http://192.168.1.50:8788/mcp". It's optional and used only to let
+	// download_file report a complete file_uri (by swapping the trailing
+	// "/mcp" for "/files") alongside its existing bare file_id, so a
+	// generic caller doesn't have to know this server's URL-suffix
+	// convention to reconstruct the download address itself. Left empty
+	// by default: HTTPAddr is just a bind address (e.g. ":8788"), not
+	// necessarily this server's externally-reachable address (NAT,
+	// reverse proxy, Tailscale name, ...), so it can't be derived
+	// automatically. When unset, download_file simply omits file_uri.
+	PublicURL string         `yaml:"public_url"`
+	Sandbox   SandboxConfig  `yaml:"sandbox"`
+	Sessions  SessionsConfig `yaml:"sessions"`
+	Logging   LoggingConfig  `yaml:"logging"`
 }
 
 // LoggingConfig controls the service's slog output, same as Miranda's

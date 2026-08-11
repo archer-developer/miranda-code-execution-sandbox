@@ -34,8 +34,8 @@ import (
 // its own — see filestage's package doc for why the upload path was changed
 // to fetch-by-URI instead of push-then-stage. logger follows the same
 // nil-falls-back-to-slog.Default() convention as New. publicURL is this
-// server's own externally-reachable MCP endpoint URL (config.Config.PublicURL,
-// e.g. "http://192.168.1.50:8788/mcp") — may be empty, in which case
+// server's own externally-reachable base URL (config.Config.PublicBaseURL,
+// e.g. "http://192.168.1.50:8788") — may be empty, in which case
 // download_file omits its file_uri field; see filesBaseURL.
 func RegisterSessionTools(
 	server *mcp.Server,
@@ -362,7 +362,7 @@ type DownloadFileOutput struct {
 	FileID string `json:"file_id"`
 	// FileURI is the complete, externally-reachable URL for the same file
 	// (filesBaseURL(publicURL) + "/" + FileID) — omitted when the server
-	// has no configured public_url. Callers that already know this
+	// has no configured public_base_url. Callers that already know this
 	// server's own URL-suffix convention can keep using the bare FileID;
 	// this exists for generic callers (e.g. Miranda's URL-rooted-at-/files
 	// download detector) that expect a ready-to-fetch address instead.
@@ -376,16 +376,15 @@ type DownloadFileOutput struct {
 }
 
 // filesBaseURL derives the base URL for this server's GET /files/{id}
-// endpoint from its own MCP endpoint URL, by replacing a trailing "/mcp"
-// with "/files" — the same suffix convention Miranda's mcp.servers[].url
-// and this server's own httpserver mux (/mcp, /files/{id}) already share.
+// endpoint from config.Config.PublicBaseURL — a plain scheme+host+port
+// prefix, unrelated to the MCP endpoint path — by appending "/files".
 // Returns "" when publicURL is unset, so callers can treat that as "no
 // file_uri available" rather than emitting a host-less, unusable URL.
 func filesBaseURL(publicURL string) string {
 	if publicURL == "" {
 		return ""
 	}
-	return strings.TrimSuffix(publicURL, "/mcp") + "/files"
+	return strings.TrimSuffix(publicURL, "/") + "/files"
 }
 
 func downloadFileHandler(

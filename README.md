@@ -95,7 +95,7 @@ need to override what differs:
 ```yaml
 http_addr: ":8788"
 auth_token_env: "SANDBOX_MCP_TOKEN"
-# public_url: "http://192.168.1.50:8788/mcp"  # optional, see config.yaml.dist
+# public_base_url: "http://192.168.1.50:8788"  # optional, see config.yaml.dist
 logging:
   level: "info"
 sandbox:

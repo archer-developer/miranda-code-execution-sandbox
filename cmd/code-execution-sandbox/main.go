@@ -196,7 +196,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 		mgr := sessions.NewManager(cfg.Sessions, cfg.Sandbox, logger)
 
-		mcpserver.RegisterSessionTools(server, mgr, downloadStager, cfg.Sessions, cfg.PublicURL, logger)
+		mcpserver.RegisterSessionTools(server, mgr, downloadStager, cfg.Sessions, cfg.PublicBaseURL, logger)
 		fileDownloadHandler = mcpserver.NewFileDownloadHandler(downloadStager, logger)
 
 		logger.Info("sessions enabled",

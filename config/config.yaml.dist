@@ -8,14 +8,14 @@
 http_addr: ":8788"
 auth_token_env: "SANDBOX_MCP_TOKEN"
 
-# Optional: this server's own externally-reachable MCP endpoint URL — the
-# same value you put in Miranda's mcp.servers[].url for this service. Only
-# used to let download_file report a complete file_uri (swapping the
-# trailing "/mcp" for "/files") alongside its existing bare file_id, so a
-# generic caller doesn't need to know that URL-suffix convention itself.
-# Leave unset (the default) if you don't need this — download_file works
-# fine without it, just returning file_id as it always has.
-# public_url: "http://192.168.1.50:8788/mcp"
+# Optional: this server's own externally-reachable base URL — scheme+host
+# +port only, nothing MCP-specific (do NOT append "/mcp"). Only used to let
+# download_file report a complete file_uri ("<public_base_url>/files/<id>")
+# alongside its existing bare file_id, so a generic caller doesn't need to
+# reconstruct the download address itself. Leave unset (the default) if you
+# don't need this — download_file works fine without it, just returning
+# file_id as it always has.
+# public_base_url: "http://192.168.1.50:8788"
 
 # Minimum log level to emit: "debug"|"info"|"warn"|"error". Set to "debug"
 # to log every incoming execute_code call — language, timeout, and the full

@@ -104,7 +104,16 @@ func RegisterSessionTools(
 			"before hand-writing code for a common repeated task like audio " +
 			"transcription: a pre-installed script there has usually " +
 			"already been tuned to this sandbox's resource limits, and for " +
-			"long-running tasks may support chunking across multiple calls.",
+			"long-running tasks may support chunking across multiple calls. " +
+			"For PDF generation: reportlab, weasyprint, pypdf, and pillow are " +
+			"already pip-installed — no need to install another PDF library. " +
+			"Cyrillic/Unicode-capable fonts (DejaVu, Liberation, Noto) are " +
+			"already baked into the image at fixed, well-known paths — do not " +
+			"glob /usr/share/fonts to discover them. For reportlab, register " +
+			"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf (and " +
+			"DejaVuSans-Bold.ttf) directly via pdfbase.ttfonts.TTFont; " +
+			"weasyprint needs no manual font registration at all — fontconfig " +
+			"resolves Cyrillic text automatically from CSS font-family names.",
 	}, executeInSessionHandler(mgr, cfg, logger))
 
 	mcp.AddTool(server, &mcp.Tool{

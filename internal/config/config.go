@@ -21,11 +21,19 @@ type Config struct {
 	// nothing to do with the MCP endpoint specifically (don't append
 	// "/mcp"): it's the prefix download_file appends "/files/<id>" to when
 	// building its file_uri field, alongside the existing bare file_id.
-	// Optional; left empty by default since HTTPAddr is just a bind address
-	// (e.g. ":8788"), not necessarily this server's externally-reachable
-	// address (NAT, reverse proxy, Tailscale name, ...), so it can't be
-	// derived automatically. When unset, download_file simply omits
-	// file_uri.
+	// Left empty in Default() since HTTPAddr is just a bind address (e.g.
+	// ":8788"), not necessarily this server's externally-reachable address
+	// (NAT, reverse proxy, Tailscale name, ...), so it can't be derived
+	// automatically. Effectively required whenever sessions.enabled: a
+	// caller's file-download proxy (e.g. Miranda's detectRemoteFileLinks)
+	// has no other way to discover a downloaded file's address — there is
+	// no bare-file_id fallback path anymore — so leaving this unset makes
+	// every download_file call unretrievable. Enforced in
+	// cmd/code-execution-sandbox/main.go's run(), not here: like
+	// AuthTokenEnv's actual env-var value, this is a "must be genuinely set
+	// for this deployment" requirement, not a config-shape one, so
+	// Default().validate() still passes with zero operator configuration
+	// (see this package's own doc comment).
 	PublicBaseURL string         `yaml:"public_base_url"`
 	Sandbox       SandboxConfig  `yaml:"sandbox"`
 	Sessions      SessionsConfig `yaml:"sessions"`
@@ -274,7 +282,16 @@ func (c Config) validate() error {
 }
 
 // validateSessions checks that the SessionsConfig is coherent. Only called
-// when sessions.enabled is true.
+// when sessions.enabled is true. Deliberately does NOT require PublicBaseURL
+// here even though sessions.enabled defaults to true and download_file is
+// effectively unusable without it (see PublicBaseURL's doc comment) — that
+// check belongs in cmd/code-execution-sandbox/main.go's run() instead, the
+// same way AuthTokenEnv's actual env-var value is checked there rather than
+// here: validate() only checks internal shape/consistency of the YAML
+// values themselves, so Default().validate() always passes with zero
+// operator configuration (see this package's own doc comment); a
+// deployment-specific real-world requirement like "this address must
+// actually be reachable" is a startup-time concern, not a config-shape one.
 func (c Config) validateSessions() error {
 	ses := c.Sessions
 	if ses.MaxConcurrent < 1 {

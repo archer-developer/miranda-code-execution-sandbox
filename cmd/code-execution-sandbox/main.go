@@ -167,11 +167,23 @@ func (h *levelSplitHandler) WithGroup(name string) slog.Handler {
 // configured auth token env var isn't set — a code-execution service with
 // no working auth is worse than one that refuses to start, since
 // httpserver.requireBearerToken already fails closed on an empty token, so
-// starting anyway would just serve a permanently-401ing endpoint.
+// starting anyway would just serve a permanently-401ing endpoint. It also
+// fails fast if sessions are enabled with no public_base_url configured —
+// same reasoning, different field: download_file would still "work" but
+// every downloaded file would be unretrievable by any caller relying on
+// file_uri (there is no bare-file_id fallback path anymore), which is a
+// worse failure mode than refusing to start. This lives here rather than in
+// config.validate() because it's a "must be genuinely set for this
+// deployment" check, not a config-shape one — see PublicBaseURL's doc
+// comment, mirroring how AuthTokenEnv's actual env-var value is checked
+// here too, not in validate().
 func run(cfg config.Config, logger *slog.Logger) error {
 	token := os.Getenv(cfg.AuthTokenEnv)
 	if token == "" {
 		return fmt.Errorf("main: environment variable %s (named by auth_token_env) is not set — refusing to start with no auth token configured", cfg.AuthTokenEnv)
+	}
+	if cfg.Sessions.Enabled && cfg.PublicBaseURL == "" {
+		return fmt.Errorf("main: public_base_url is not configured — refusing to start with sessions enabled and no way for download_file to report a usable file_uri")
 	}
 
 	runner := sandbox.NewRunner(cfg.Sandbox)

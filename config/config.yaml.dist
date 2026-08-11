@@ -8,14 +8,15 @@
 http_addr: ":8788"
 auth_token_env: "SANDBOX_MCP_TOKEN"
 
-# Optional: this server's own externally-reachable base URL — scheme+host
-# +port only, nothing MCP-specific (do NOT append "/mcp"). Only used to let
-# download_file report a complete file_uri ("<public_base_url>/files/<id>")
-# alongside its existing bare file_id, so a generic caller doesn't need to
-# reconstruct the download address itself. Leave unset (the default) if you
-# don't need this — download_file works fine without it, just returning
-# file_id as it always has.
-# public_base_url: "http://192.168.1.50:8788"
+# This server's own externally-reachable base URL — scheme+host+port only,
+# nothing MCP-specific (do NOT append "/mcp"). download_file appends
+# "/files/<id>" to it to build its file_uri field, alongside the existing
+# bare file_id. Required whenever sessions.enabled (the default): Miranda's
+# own file-download proxy has no other way to discover a downloaded file's
+# address — there is no bare-file_id fallback — so the server refuses to
+# start without this set. Set sessions.enabled to false instead if this
+# server genuinely has no externally-reachable address.
+public_base_url: "http://192.168.1.50:8788"
 
 # Minimum log level to emit: "debug"|"info"|"warn"|"error". Set to "debug"
 # to log every incoming execute_code call — language, timeout, and the full

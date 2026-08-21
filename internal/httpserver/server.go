@@ -1,7 +1,6 @@
-// Package httpserver wires the MCP Streamable HTTP handler and an
-// unauthenticated /healthz endpoint behind a single mux, with the MCP
-// endpoint and the optional /files download endpoint both gated by a bearer
-// token.
+// Package httpserver wires the MCP Streamable HTTP handler (bearer-auth-
+// gated) and two unauthenticated endpoints — /healthz and the optional
+// /files download route — behind a single mux.
 package httpserver
 
 import (
@@ -14,16 +13,18 @@ import (
 // New builds the top-level HTTP handler:
 //   - GET /healthz — unauthenticated, checks the local Docker daemon.
 //   - /mcp — the MCP Streamable HTTP endpoint, bearer-auth-gated.
-//   - GET /files/{id} — optional file download endpoint (bearer-auth-gated),
-//     serving files staged by the download_file MCP tool; pass nil to
-//     disable it (when sessions are disabled in config).
+//   - GET /files/{id} — optional file download endpoint, deliberately NOT
+//     bearer-gated (see below); serving files staged by the download_file
+//     MCP tool. Pass nil to disable it (when sessions are disabled in
+//     config).
 //
 // There is deliberately no POST /files upload endpoint: upload_file fetches
 // a caller-hosted file_uri directly instead of having files pushed here —
 // see internal/filestage's package doc.
 //
 // token is the shared secret Miranda's mcp.servers[].token_env is configured
-// with on the client side.
+// with on the client side; it protects /mcp (the one endpoint that runs
+// code) but is never checked against /files/{id} requests.
 func New(mcpHandler, fileDownloadHandler http.Handler, token string) http.Handler {
 	return newMux(mcpHandler, fileDownloadHandler, token, dockerVersionCheck)
 }
@@ -33,9 +34,25 @@ func newMux(mcpHandler, fileDownloadHandler http.Handler, token string, dockerCh
 	mux.HandleFunc("GET /healthz", healthzHandler(dockerCheck))
 	mux.Handle("/mcp", requireBearerToken(token, mcpHandler))
 	if fileDownloadHandler != nil {
-		// GET /files/{id} streams back a file staged by the download_file
-		// MCP tool, identified by the file_id that tool returned.
-		mux.Handle("GET /files/{id}", requireBearerToken(token, fileDownloadHandler))
+		// GET /files/{id} is intentionally not wrapped in
+		// requireBearerToken: file_id is a 16-byte crypto/rand value
+		// (filestage.newStageID), TTL-bound (sessions.staged_files.
+		// ttl_minutes), the exact same "id randomness + TTL is the
+		// security boundary" model Miranda's own unauthenticated GET
+		// /files/{id} attachment store already relies on (see that repo's
+		// internal/attachments/CLAUDE.md) — and that one is reachable over
+		// the whole LAN via PublicBaseURL, unlike this server, which is
+		// only ever bound to localhost. Requiring the /mcp bearer token
+		// here too was actively harmful: it meant only whoever already
+		// held that token — i.e. Miranda itself — could ever fetch a
+		// download_file result, so no *other* MCP tool a model chained a
+		// file into (e.g. a document-upload tool on a different server)
+		// could ever fetch it directly; it would have to go through
+		// Miranda first, which nothing does today — Miranda only ever
+		// reads this endpoint itself, to re-proxy a file to the browser
+		// (GET /api/files/{id}, see ../miranda's internal/attachments/
+		// CLAUDE.md), never on a model's behalf mid-turn.
+		mux.Handle("GET /files/{id}", fileDownloadHandler)
 	}
 	return mux
 }

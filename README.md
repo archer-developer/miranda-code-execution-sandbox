@@ -56,8 +56,11 @@ make run            # build + run the server
 ```
 
 The server listens on `:8788` by default: `GET /healthz` (unauthenticated;
-also checks the local Docker daemon is reachable) and `POST /mcp` (the MCP
-endpoint, requires `Authorization: Bearer <SANDBOX_MCP_TOKEN>`).
+also checks the local Docker daemon is reachable), `POST /mcp` (the MCP
+endpoint, requires `Authorization: Bearer <SANDBOX_MCP_TOKEN>`), and
+`GET /files/{id}` (also unauthenticated — the id's own randomness plus its
+TTL is the security boundary there, not the MCP token; see
+`internal/httpserver`'s `newMux`).
 
 ## Testing
 
@@ -162,7 +165,7 @@ internal/config/             Default()+YAML config
 internal/envfile/            .env loader
 internal/sandbox/            Executor interface + Docker-backed Runner (the security-critical part)
 internal/mcpserver/          the execute_code MCP tool
-internal/httpserver/         bearer-token auth + /healthz
+internal/httpserver/         bearer-token auth (/mcp only) + /healthz + /files
 docker/sandbox.Dockerfile    hardened runtime image (python3 + bash, curl/ffmpeg/faster-whisper, non-root)
 docker-compose.yml           builds the runtime image (never `up`, see CLAUDE.md)
 test/integration/            real HTTP + real MCP wire protocol, end to end

@@ -188,9 +188,21 @@ job, never the model's.
    moves it into the download `Stager`'s staging area, returning
    `{"file_id": "...", ...}`.
 
-2. **Caller GETs `/files/{file_id}`** (bearer-auth-protected). The server
-   streams the staged file back with `Content-Type`/`Content-Disposition` set
-   from the detected MIME type and sanitized filename.
+2. **Caller GETs `/files/{file_id}`** — deliberately *not* bearer-auth-
+   protected (see `internal/httpserver`'s `newMux`): `file_id` is a 16-byte
+   `crypto/rand` value, TTL-bound by the same staging area, the same "id
+   randomness + TTL is the security boundary" model Miranda's own
+   unauthenticated `GET /files/{id}` attachment store already relies on
+   (`../miranda`'s `internal/attachments/CLAUDE.md`) — and that one is
+   reachable over the whole LAN, unlike this server, which only ever binds
+   to localhost. Gating this route on the `/mcp` token too meant only
+   whoever already held that token (Miranda itself) could ever fetch a
+   `download_file` result — so a model could never hand this file's `fileUri`
+   to a *different* MCP tool (e.g. a document-upload tool on another
+   server) and have that tool fetch it directly; every such handoff would
+   401. The server streams the staged file back with
+   `Content-Type`/`Content-Disposition` set from the detected MIME type and
+   sanitized filename.
 
 3. **Staged downloads expire** after `ttl_minutes` (default 60) — but a
    downloaded file is **not** deleted after its first successful GET. A

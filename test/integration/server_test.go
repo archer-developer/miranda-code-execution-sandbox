@@ -249,8 +249,10 @@ func extractField(t *testing.T, res *sdkmcp.CallToolResult, key string) string {
 
 // TestServer_DownloadFile_EndToEnd exercises the full download_file flow
 // over the real wire: create_session -> execute_in_session (write a file)
-// -> download_file (docker cp + stage) -> a real authenticated HTTP GET to
-// /files/{file_id} -> byte-for-byte comparison against what was written
+// -> download_file (docker cp + stage) -> a real, deliberately
+// *unauthenticated* HTTP GET to /files/{file_id} (see server.go's newMux —
+// file_id's own randomness + TTL is the security boundary there, not the
+// /mcp bearer token) -> byte-for-byte comparison against what was written
 // inside the container.
 func TestServer_DownloadFile_EndToEnd(t *testing.T) {
 	srv := startSessionTestServer(t, testToken)
@@ -296,7 +298,6 @@ func TestServer_DownloadFile_EndToEnd(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodGet, srv.URL+"/files/"+fileID, nil)
 	require.NoError(t, err)
-	req.Header.Set("Authorization", "Bearer "+testToken)
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()

@@ -55,17 +55,16 @@ func TestMCPEndpoint_RequiresAuth(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
 
-func TestFileDownloadEndpoint_RequiresAuth(t *testing.T) {
+func TestFileDownloadEndpoint_DoesNotRequireAuth(t *testing.T) {
+	// See server.go's newMux comment: file_id's own randomness + TTL is the
+	// security boundary here, the same model Miranda's own unauthenticated
+	// GET /files/{id} attachment store uses — not the /mcp bearer token,
+	// which would otherwise stop any MCP tool other than Miranda itself
+	// from ever fetching a download_file result directly.
 	mux := newMux(okHandler(), okHandler(), "secret", func(context.Context) error { return nil })
 
-	req := httptest.NewRequest(http.MethodGet, "/files/some-id", nil)
+	req := httptest.NewRequest(http.MethodGet, "/files/some-id", nil) // no Authorization header
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	assert.Equal(t, http.StatusUnauthorized, rec.Code)
-
-	req = httptest.NewRequest(http.MethodGet, "/files/some-id", nil)
-	req.Header.Set("Authorization", "Bearer secret")
-	rec = httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusOK, rec.Code)
 }
@@ -74,7 +73,6 @@ func TestFileDownloadEndpoint_NotRegisteredWhenHandlerIsNil(t *testing.T) {
 	mux := newMux(okHandler(), nil, "secret", func(context.Context) error { return nil })
 
 	req := httptest.NewRequest(http.MethodGet, "/files/some-id", nil)
-	req.Header.Set("Authorization", "Bearer secret")
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusNotFound, rec.Code)

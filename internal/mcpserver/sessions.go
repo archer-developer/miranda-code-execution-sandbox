@@ -36,13 +36,17 @@ import (
 // nil-falls-back-to-slog.Default() convention as New. publicURL is this
 // server's own externally-reachable base URL (config.Config.PublicBaseURL,
 // e.g. "http://192.168.1.50:8788") — may be empty, in which case
-// download_file omits its file_uri field; see filesBaseURL.
+// download_file omits its file_uri field; see filesBaseURL. scriptsDir is
+// scanned for `# catalog:`-marked scripts to list by name in
+// execute_in_session's description — see New's equivalent parameter and
+// scripts.go's doc comment.
 func RegisterSessionTools(
 	server *mcp.Server,
 	mgr *sessions.Manager,
 	downloadStager *filestage.Stager,
 	cfg config.SessionsConfig,
 	publicURL string,
+	scriptsDir string,
 	logger *slog.Logger,
 ) {
 	if logger == nil {
@@ -100,12 +104,11 @@ func RegisterSessionTools(
 			"and environment persist. Working directory is /workspace, where " +
 			"uploaded files land. Use pip install (bash) to install packages before " +
 			"using them. Returns stdout, stderr, exit code, and timed_out. " +
-			"Check /opt/scripts/ (ls /opt/scripts/, then <script> --help) " +
-			"before hand-writing code for a common repeated task like audio " +
-			"transcription or rendering a medical.profile JSON into a PDF " +
-			"(medical_profile_pdf.py): a pre-installed script there has usually " +
+			"Check /opt/scripts/ before hand-writing code for a common " +
+			"repeated task — a pre-installed script there has usually " +
 			"already been tuned to this sandbox's resource limits, and for " +
 			"long-running tasks may support chunking across multiple calls. " +
+			scriptCatalog(scriptsDir, logger) +
 			"For PDF generation: reportlab, weasyprint, pypdf, and pillow are " +
 			"already pip-installed — no need to install another PDF library. " +
 			"Cyrillic/Unicode-capable fonts (DejaVu, Liberation, Noto) are " +

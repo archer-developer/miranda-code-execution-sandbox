@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# catalog: Transcribes audio/video to text with faster-whisper, chunked for long files. Use instead of calling WhisperModel yourself.
 """Baked-in faster-whisper transcription helper (installed at /opt/scripts/transcribe.py).
 
 Exists because leaving parameter choices to whatever code a calling model

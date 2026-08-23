@@ -133,6 +133,6 @@ func TestFormatResult_OmitsTruncationFlagsWhenNotTruncated(t *testing.T) {
 }
 
 func TestNew_BuildsServerWithoutPanicking(t *testing.T) {
-	server := New(&fakeExecutor{}, testConfig(), nil)
+	server := New(&fakeExecutor{}, testConfig(), "", nil)
 	assert.NotNil(t, server)
 }

@@ -45,7 +45,7 @@ func (f *fakeExecutor) Execute(context.Context, sandbox.Request) (sandbox.Result
 // (sessions require a real Docker setup); the test only exercises execute_code.
 func startTestServer(t *testing.T, executor sandbox.Executor, cfg config.SandboxConfig, token string) *httptest.Server {
 	t.Helper()
-	mcpSrv := mcpserver.New(executor, cfg, nil)
+	mcpSrv := mcpserver.New(executor, cfg, "", nil)
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
 	// nil download handler: the file download endpoint isn't wired in this
 	// helper (it requires a real filestage.Stager and sessions.Manager) — see
@@ -207,7 +207,7 @@ func startSessionTestServer(t *testing.T, token string) *httptest.Server {
 	}
 	sessCfg := config.Default().Sessions
 
-	mcpSrv := mcpserver.New(sandbox.NewRunner(sandboxCfg), sandboxCfg, nil)
+	mcpSrv := mcpserver.New(sandbox.NewRunner(sandboxCfg), sandboxCfg, "", nil)
 
 	downloadStager, err := filestage.NewStager(
 		t.TempDir()+"/downloads", sessCfg.StagedFiles.MaxDownloadSizeBytes, sessCfg.StagedFiles.MaxStagedFiles, time.Hour, nil)
@@ -217,7 +217,7 @@ func startSessionTestServer(t *testing.T, token string) *httptest.Server {
 	mgr := sessions.NewManager(sessCfg, sandboxCfg, nil)
 	t.Cleanup(mgr.Close)
 
-	mcpserver.RegisterSessionTools(mcpSrv, mgr, downloadStager, sessCfg, "", nil)
+	mcpserver.RegisterSessionTools(mcpSrv, mgr, downloadStager, sessCfg, "", "", nil)
 
 	mcpHandler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return mcpSrv }, nil)
 	fileDownloadHandler := mcpserver.NewFileDownloadHandler(downloadStager, nil)

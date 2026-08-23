@@ -51,11 +51,17 @@ type ExecuteCodeOutput struct {
 // New builds the MCP server exposing execute_code, backed by executor (a
 // *sandbox.Runner in production, a fake in tests). cfg supplies the
 // request-shaping limits (default/max timeout, max code size) that toRequest
-// enforces before a call ever reaches executor. logger follows Miranda's
-// constructor convention (see e.g. internal/httpapi.NewServer): a nil logger
-// falls back to slog.Default() rather than requiring every caller, including
-// tests, to supply one.
-func New(executor sandbox.Executor, cfg config.SandboxConfig, logger *slog.Logger) *mcp.Server {
+// enforces before a call ever reaches executor. scriptsDir is scanned for
+// `# catalog:`-marked scripts to list by name in execute_code's description
+// (config.Config.ScriptsDir in production; see scripts.go's doc comment —
+// pass "" to omit the catalog, e.g. from a test that doesn't care). logger
+// follows Miranda's constructor convention (see e.g.
+// internal/httpapi.NewServer): a nil logger falls back to slog.Default()
+// rather than requiring every caller, including tests, to supply one.
+func New(executor sandbox.Executor, cfg config.SandboxConfig, scriptsDir string, logger *slog.Logger) *mcp.Server {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -69,10 +75,10 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig, logger *slog.Logge
 			"enough — no setup or cleanup required. " +
 			"The sandbox has no network access, no access to any host " +
 			"filesystem, and nothing persists between calls. " +
-			"Check /opt/scripts/ (ls /opt/scripts/, then <script> --help) " +
-			"before hand-writing code for a common repeated task like audio " +
-			"transcription: a pre-installed script there has usually " +
-			"already been tuned to this sandbox's resource limits.",
+			"Check /opt/scripts/ before hand-writing code for a common " +
+			"repeated task — a pre-installed script there has usually " +
+			"already been tuned to this sandbox's resource limits. " +
+			scriptCatalog(scriptsDir, logger),
 	}, newHandler(executor, cfg, logger))
 
 	return server

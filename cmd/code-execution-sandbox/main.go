@@ -187,7 +187,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	}
 
 	runner := sandbox.NewRunner(cfg.Sandbox)
-	server := mcpserver.New(runner, cfg.Sandbox, logger)
+	server := mcpserver.New(runner, cfg.Sandbox, cfg.ScriptsDir, logger)
 
 	// Session manager and the download file stager — wired up only when
 	// sessions are enabled. A nil fileDownloadHandler means GET /files/{id}
@@ -208,7 +208,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 		mgr := sessions.NewManager(cfg.Sessions, cfg.Sandbox, logger)
 
-		mcpserver.RegisterSessionTools(server, mgr, downloadStager, cfg.Sessions, cfg.PublicBaseURL, logger)
+		mcpserver.RegisterSessionTools(server, mgr, downloadStager, cfg.Sessions, cfg.PublicBaseURL, cfg.ScriptsDir, logger)
 		fileDownloadHandler = mcpserver.NewFileDownloadHandler(downloadStager, logger)
 
 		logger.Info("sessions enabled",

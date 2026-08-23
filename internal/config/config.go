@@ -34,10 +34,19 @@ type Config struct {
 	// for this deployment" requirement, not a config-shape one, so
 	// Default().validate() still passes with zero operator configuration
 	// (see this package's own doc comment).
-	PublicBaseURL string         `yaml:"public_base_url"`
-	Sandbox       SandboxConfig  `yaml:"sandbox"`
-	Sessions      SessionsConfig `yaml:"sessions"`
-	Logging       LoggingConfig  `yaml:"logging"`
+	PublicBaseURL string `yaml:"public_base_url"`
+	// ScriptsDir is where docker/scripts/ lives on this host (the same
+	// directory sandbox.Dockerfile's `COPY docker/scripts/ /opt/scripts/`
+	// bakes into the runtime image — see scripts/deploy.sh, which syncs
+	// this directory to the server right before rebuilding that image, so
+	// the two are always in lockstep post-deploy). Scanned at startup to
+	// build the execute_code/execute_in_session tool descriptions' script
+	// catalog (internal/mcpserver/scripts.go) — see that file's doc
+	// comment for why this replaced a hand-maintained sentence.
+	ScriptsDir string         `yaml:"scripts_dir"`
+	Sandbox    SandboxConfig  `yaml:"sandbox"`
+	Sessions   SessionsConfig `yaml:"sessions"`
+	Logging    LoggingConfig  `yaml:"logging"`
 }
 
 // LoggingConfig controls the service's slog output, same as Miranda's
@@ -173,6 +182,7 @@ func Default() Config {
 	return Config{
 		HTTPAddr:     ":8788",
 		AuthTokenEnv: "SANDBOX_MCP_TOKEN",
+		ScriptsDir:   "docker/scripts",
 		Sandbox: SandboxConfig{
 			Image:                 "code-execution-sandbox-runtime:latest",
 			MaxConcurrent:         4,

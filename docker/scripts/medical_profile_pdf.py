@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# catalog: Renders a medical.profile JSON payload into a fixed-template, branded PDF. Use instead of hand-writing reportlab/weasyprint code for this.
 """Baked-in medical.profile -> PDF renderer (installed at
 /opt/scripts/medical_profile_pdf.py).
 

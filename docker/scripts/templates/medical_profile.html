@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>{{ labels.title }}</title>
+<link rel="stylesheet" href="medical_profile.css">
+</head>
+<body>
+
+<header class="doc-header">
+  <div class="brand-row">
+    <img class="logo" src="logo.png" alt="Miranda">
+    <span class="module-label">Медкарта</span>
+  </div>
+  <h1>{{ labels.title }}</h1>
+  <div class="meta">
+    <span>{{ labels.subject }}: <strong>{{ subject }}</strong></span>
+    <span>{{ labels.generated_at }}: {{ generated_at }}</span>
+  </div>
+</header>
+
+{% if nutrition_restrictions %}
+<section>
+  <h2>{{ labels.nutrition_restrictions }}</h2>
+  <ul class="guidance">
+    {% for item in nutrition_restrictions %}
+    <li>
+      <p class="guidance-text">{{ item.Text }}</p>
+      {% if item.Reason %}<p class="guidance-reason">{{ labels.col_reason }}: {{ item.Reason }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if nutrition_recommendations %}
+<section>
+  <h2>{{ labels.nutrition_recommendations }}</h2>
+  <ul class="guidance">
+    {% for item in nutrition_recommendations %}
+    <li>
+      <p class="guidance-text">{{ item.Text }}</p>
+      {% if item.Reason %}<p class="guidance-reason">{{ labels.col_reason }}: {{ item.Reason }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if active_medications %}
+<section>
+  <h2>{{ labels.active_medications }}</h2>
+  <table>
+    <thead>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_dose }}</th><th>{{ labels.col_frequency }}</th><th>{{ labels.col_started_at }}</th></tr>
+    </thead>
+    <tbody>
+      {% for m in active_medications %}
+      <tr>
+        <td>{{ m.name }}</td>
+        <td>{{ m.dose }}</td>
+        <td>{{ m.frequency }}</td>
+        <td>{{ m.started_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if active_diagnoses %}
+<section>
+  <h2>{{ labels.active_diagnoses }}</h2>
+  <table>
+    <thead>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_diagnosed_at }}</th><th>{{ labels.col_overdue }}</th></tr>
+    </thead>
+    <tbody>
+      {% for d in active_diagnoses %}
+      <tr class="{{ 'overdue' if d.overdue }}">
+        <td>{{ d.name }}</td>
+        <td>{{ d.diagnosed_at }}</td>
+        <td>{{ labels.yes if d.overdue else labels.no }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if chronic_conditions %}
+<section>
+  <h2>{{ labels.chronic_conditions }}</h2>
+  <table>
+    <thead>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_diagnosed_at }}</th></tr>
+    </thead>
+    <tbody>
+      {% for d in chronic_conditions %}
+      <tr>
+        <td>{{ d.name }}</td>
+        <td>{{ d.diagnosed_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if allergies %}
+<section>
+  <h2>{{ labels.allergies }}</h2>
+  <ul>
+    {% for a in allergies %}
+    <li>{{ a.name }}{% if a.detail %} — {{ a.detail }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% if vaccinations %}
+<section>
+  <h2>{{ labels.vaccinations }}</h2>
+  <table>
+    <thead>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_performed_at }}</th></tr>
+    </thead>
+    <tbody>
+      {% for v in vaccinations %}
+      <tr>
+        <td>{{ v.name }}</td>
+        <td>{{ v.performed_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if surgeries %}
+<section>
+  <h2>{{ labels.surgeries }}</h2>
+  <table>
+    <thead>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_performed_at }}</th></tr>
+    </thead>
+    <tbody>
+      {% for s in surgeries %}
+      <tr>
+        <td>{{ s.name }}</td>
+        <td>{{ s.performed_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if vital_signs %}
+<section>
+  <h2>{{ labels.vital_signs }}</h2>
+  <table>
+    <thead>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_value }}</th><th>{{ labels.col_unit }}</th><th>{{ labels.col_taken_at }}</th></tr>
+    </thead>
+    <tbody>
+      {% for v in vital_signs %}
+      <tr>
+        <td>{{ v.name }}</td>
+        <td>{{ v.value }}</td>
+        <td>{{ v.unit }}</td>
+        <td>{{ v.taken_at }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+{% if lab_results %}
+<section>
+  <h2>{{ labels.lab_results }}</h2>
+  <table class="lab-results">
+    <thead>
+      <tr>
+        <th>{{ labels.col_name }}</th>
+        <th>{{ labels.col_value }}</th>
+        <th>{{ labels.col_unit }}</th>
+        <th>{{ labels.col_taken_at }}</th>
+        <th>{{ labels.col_document }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in lab_results %}
+      <tr>
+        <td>{{ r.name }}</td>
+        <td>{{ r.value }}</td>
+        <td>{{ r.unit }}</td>
+        <td>{{ r.taken_at }}</td>
+        <td class="document">{{ r.document }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
+</body>
+</html>

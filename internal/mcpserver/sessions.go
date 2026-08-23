@@ -102,7 +102,8 @@ func RegisterSessionTools(
 			"using them. Returns stdout, stderr, exit code, and timed_out. " +
 			"Check /opt/scripts/ (ls /opt/scripts/, then <script> --help) " +
 			"before hand-writing code for a common repeated task like audio " +
-			"transcription: a pre-installed script there has usually " +
+			"transcription or rendering a medical.profile JSON into a PDF " +
+			"(medical_profile_pdf.py): a pre-installed script there has usually " +
 			"already been tuned to this sandbox's resource limits, and for " +
 			"long-running tasks may support chunking across multiple calls. " +
 			"For PDF generation: reportlab, weasyprint, pypdf, and pillow are " +

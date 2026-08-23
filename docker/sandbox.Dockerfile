@@ -51,7 +51,9 @@ RUN apt-get update \
 # containers are network-isolated/read-only and session containers run as
 # non-root. reportlab covers direct PDF generation, weasyprint covers HTML/CSS
 # to PDF using the Cairo/Pango/fontconfig packages installed above, pypdf covers
-# common PDF manipulation, and pillow covers image handling.
+# common PDF manipulation, and pillow covers image handling. jinja2 renders the
+# HTML templates baked-in scripts (e.g. medical_profile_pdf.py) feed to
+# weasyprint, for the same offline/non-root reasons as the rest of this list.
 RUN pip install --no-cache-dir \
     faster-whisper \
     reportlab \
@@ -59,7 +61,8 @@ RUN pip install --no-cache-dir \
     pypdf \
     pillow \
     python-docx \
-    openpyxl
+    openpyxl \
+    jinja2
 
 # HF_HOME fixes the Hugging Face cache to a known, image-baked path rather
 # than the default "~/.cache/huggingface" — which would resolve differently

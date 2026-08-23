@@ -1,181 +1,422 @@
-/* Fixed branding for medical_profile_pdf.py's output. Phase 1 branding is
-   text-only (no logo asset) — this stylesheet is the one place "brand" is
-   defined, so a logo/palette change later is a CSS edit, not a template or
-   script change. font-family names below are resolved by fontconfig
-   against the DejaVu/Liberation/Noto fonts baked into sandbox.Dockerfile;
-   weasyprint needs no manual @font-face registration for them.
-
-   Palette matches the Miranda web dashboard's light theme (see
-   internal/webui/static/css/input.css in the miranda repo — this document
-   has no dark mode, so only the light-theme tokens apply): Tailwind's
-   indigo for the brand accent, slate for neutrals, red for the "overdue"
-   warning state.
-
-   A single --accent (indigo-600, not indigo-500) is used everywhere the
-   dashboard would otherwise split accent into a "solid fill" shade and a
-   "text/border directly on the page" shade. Every use of accent here is
-   effectively the latter — body-copy-sized text (brand wordmark, section
-   headings) or a table header background carrying body-copy-sized white
-   text — and indigo-600 is the shade the dashboard itself reserves for
-   exactly that case (`--color-accent-emphasis`, chosen there because
-   indigo-500 text/borders sitting directly on a light surface undershoot
-   WCAG AA). Indigo-500 white-on-fill only clears ~4.47:1 here (just under
-   the 4.5:1 AA threshold for normal-size text); indigo-600 clears ~6.3:1.
-   This document renders real health data, so legibility wins over an
-   exact 1:1 mirror of the dashboard's two-shade split. */
-
+/* Miranda Medical — print-first document theme */
 :root {
-  --accent: #4f46e5; /* indigo-600 */
-  --text: #0f172a; /* slate-900 */
-  --muted: #475569; /* slate-600 */
-  --border: #cbd5e1; /* slate-300 */
-  --row-alt: #f1f5f9; /* slate-100 */
-  --danger-text: #b91c1c; /* red-700, matches --color-danger-text in the web dashboard */
+  --miranda-violet: #8050f0;
+  --miranda-violet-dark: #5e3bb8;
+  --miranda-cyan: #20c0f0;
+  --miranda-magenta: #d040d0;
+
+  --ink: #241d36;
+  --ink-soft: #5e596b;
+  --muted: #858090;
+  --line: #e6e2ee;
+  --line-strong: #d6d0e2;
+  --surface: #f8f7fb;
+  --surface-accent: #f3f0fc;
+  --danger: #a33a55;
 }
 
 @page {
   size: A4;
-  margin: 20mm 16mm 22mm 16mm;
-
-  @bottom-center {
-    content: counter(page) " / " counter(pages);
-    font-family: "DejaVu Sans", sans-serif;
-    font-size: 9pt;
-    color: var(--muted);
-  }
+  margin: 15mm 15mm 17mm;
 }
 
 * {
   box-sizing: border-box;
 }
 
-body {
-  font-family: "DejaVu Sans", sans-serif;
+html {
   font-size: 10.5pt;
-  color: var(--text);
-  line-height: 1.4;
 }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: #fff;
+  font-family: "Inter", "DejaVu Sans", Arial, sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.5;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+/* ---------- Header ---------- */
 
 .doc-header {
-  border-bottom: 2pt solid var(--accent);
-  padding-bottom: 8pt;
-  margin-bottom: 14pt;
+  position: relative;
+  margin: 0 0 9mm;
+  padding: 0 0 7mm;
+  border-bottom: 1px solid var(--line-strong);
 }
 
-.doc-header .brand-row {
+.doc-header::before {
+  content: "";
+  display: block;
+  height: 3px;
+  margin: -15mm -15mm 7mm;
+  background: linear-gradient(
+    90deg,
+    var(--miranda-cyan) 0%,
+    var(--miranda-violet) 48%,
+    var(--miranda-magenta) 100%
+  );
+}
+
+.brand-row {
   display: flex;
   align-items: center;
-  gap: 8pt;
-  margin-bottom: 6pt;
+  justify-content: space-between;
+  gap: 12mm;
 }
 
-/* Rasterized (not linked as .svg) because weasyprint's built-in SVG
-   renderer doesn't support the source logo's <filter> glow or its
-   gradient-filled wordmark text — both silently disappear, leaving only a
-   faint outline. logo.png is a pre-rendered snapshot of
-   internal/webui/static/brand/logo.svg (miranda repo), produced with:
-     rsvg-convert -w 1800 -h 512 <logo.svg> -o logo.png
-   (librsvg renders filters/gradient text correctly). Regenerate this file
-   the same way if the source logo ever changes. */
-.doc-header .logo {
-  height: 22pt;
-  width: auto;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 3.2mm;
 }
 
-.doc-header .module-label {
-  font-size: 9pt;
-  font-weight: bold;
+.brand-mark {
+  width: 12mm;
+  height: 12mm;
+  display: block;
+}
+
+.brand-name {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+
+.brand-name-main {
+  font-size: 15pt;
+  font-weight: 750;
+  letter-spacing: 0.12em;
+  color: #30274a;
+}
+
+.brand-name-sub {
+  margin-top: 1.7mm;
+  color: var(--muted);
+  font-size: 6.6pt;
+  font-weight: 500;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--accent);
 }
 
-.doc-header h1 {
-  font-size: 18pt;
-  margin: 4pt 0 6pt 0;
-}
-
-.doc-header .meta {
+.module-label {
   display: flex;
-  justify-content: space-between;
-  font-size: 9.5pt;
-  color: var(--muted);
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  line-height: 1.15;
 }
+
+.module-label-kicker {
+  color: var(--miranda-violet);
+  font-size: 6.5pt;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+}
+
+.module-label-name {
+  margin-top: 1.2mm;
+  color: var(--ink-soft);
+  font-size: 8.5pt;
+  font-weight: 550;
+}
+
+.header-rule {
+  position: relative;
+  height: 1px;
+  margin-top: 5mm;
+  background: var(--line);
+}
+
+.header-rule-accent {
+  display: block;
+  width: 30mm;
+  height: 2px;
+  margin-top: -0.5px;
+  background: linear-gradient(90deg, var(--miranda-cyan), var(--miranda-violet));
+}
+
+.title-block {
+  margin-top: 6.5mm;
+}
+
+.eyebrow {
+  margin-bottom: 1.5mm;
+  color: var(--miranda-violet-dark);
+  font-size: 7pt;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+h1 {
+  margin: 0;
+  color: #211a34;
+  font-size: 21pt;
+  line-height: 1.18;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.meta {
+  display: flex;
+  gap: 8mm;
+  margin-top: 5mm;
+  padding-top: 4mm;
+  border-top: 1px solid var(--line);
+}
+
+.meta-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8mm;
+}
+
+.meta-item + .meta-item {
+  padding-left: 8mm;
+  border-left: 1px solid var(--line);
+}
+
+.meta-label {
+  color: var(--muted);
+  font-size: 7.2pt;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.meta-item strong {
+  color: var(--ink);
+  font-size: 9.2pt;
+  font-weight: 650;
+}
+
+/* ---------- Sections ---------- */
 
 section {
-  margin-bottom: 16pt;
-  break-inside: avoid-page;
+  margin: 0 0 7mm;
+  break-inside: avoid;
+  page-break-inside: avoid;
 }
 
-section h2 {
-  font-size: 12.5pt;
-  color: var(--accent);
-  border-bottom: 0.75pt solid var(--border);
-  padding-bottom: 3pt;
-  margin: 0 0 6pt 0;
+section > h2 {
+  position: relative;
+  margin: 0 0 3.5mm;
+  padding: 0 0 2.3mm 3.5mm;
+  border-bottom: 1px solid var(--line);
+  color: #33294b;
+  font-size: 11.5pt;
+  line-height: 1.3;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  break-after: avoid;
+  page-break-after: avoid;
 }
+
+section > h2::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.1em;
+  width: 1.5px;
+  height: 1.15em;
+  border-radius: 2px;
+  background: linear-gradient(
+    180deg,
+    var(--miranda-cyan),
+    var(--miranda-violet)
+  );
+}
+
+/* ---------- Tables ---------- */
 
 table {
   width: 100%;
-  border-collapse: collapse;
-  font-size: 9.5pt;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 2mm;
+  overflow: hidden;
+  font-size: 8.8pt;
+  break-inside: auto;
+  page-break-inside: auto;
 }
 
-th {
+thead {
+  display: table-header-group;
+}
+
+thead th {
+  padding: 2.4mm 2.6mm;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--surface-accent);
+  color: #514967;
+  font-size: 7.4pt;
+  font-weight: 700;
+  letter-spacing: 0.025em;
   text-align: left;
-  background: var(--accent);
-  color: white;
-  font-weight: normal;
-  padding: 4pt 6pt;
+  vertical-align: middle;
 }
 
-td {
-  padding: 4pt 6pt;
-  border-bottom: 0.5pt solid var(--border);
+tbody tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+tbody td {
+  padding: 2.4mm 2.6mm;
+  border-bottom: 1px solid #ece9f1;
+  color: var(--ink);
   vertical-align: top;
 }
 
-tbody tr:nth-child(even) {
-  background: var(--row-alt);
+tbody tr:last-child td {
+  border-bottom: 0;
 }
 
-tr.overdue td {
-  color: var(--danger-text);
+tbody tr:nth-child(even) td {
+  background: #fcfbfd;
 }
 
-table.lab-results td.document {
-  color: var(--muted);
+tbody tr.overdue td:last-child {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+td.document {
+  color: var(--ink-soft);
+  font-size: 8.2pt;
+}
+
+/* Laboratory results get slightly denser treatment. */
+.lab-results {
   font-size: 8.5pt;
 }
 
+.lab-results th,
+.lab-results td {
+  padding-left: 2.2mm;
+  padding-right: 2.2mm;
+}
+
+.lab-results tbody td:nth-child(2) {
+  font-weight: 700;
+  color: var(--miranda-violet-dark);
+}
+
+/* ---------- Lists / guidance ---------- */
+
 ul {
   margin: 0;
-  padding-left: 14pt;
+  padding-left: 5mm;
 }
 
-ul.guidance {
+li {
+  margin: 0 0 1.8mm;
+}
+
+.guidance {
+  padding: 0;
   list-style: none;
-  padding-left: 0;
 }
 
-/* Nutrition restrictions and recommendations share this one class in the
-   template (medical_profile.html has no separate modifier to tell them
-   apart), and "recommendation" isn't inherently a warning — so this stays
-   the neutral brand accent rather than amber, to avoid implying every
-   nutrition note is a caution. */
-ul.guidance li {
-  margin-bottom: 6pt;
-  padding: 6pt 8pt;
-  border-left: 2pt solid var(--accent);
-  background: var(--row-alt);
+.guidance > li {
+  position: relative;
+  margin: 0 0 2.5mm;
+  padding: 3mm 3.5mm 3mm 5mm;
+  border: 1px solid var(--line);
+  border-radius: 2mm;
+  background: #fff;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.guidance > li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 2px 0 0 2px;
+  background: linear-gradient(
+    180deg,
+    var(--miranda-cyan),
+    var(--miranda-violet)
+  );
 }
 
 .guidance-text {
   margin: 0;
+  font-weight: 600;
 }
 
 .guidance-reason {
-  margin: 3pt 0 0 0;
-  font-size: 9pt;
-  color: var(--muted);
+  margin: 1.2mm 0 0;
+  color: var(--ink-soft);
+  font-size: 8.6pt;
+}
+
+section > ul:not(.guidance) {
+  padding: 2mm 0 1mm 5mm;
+}
+
+section > ul:not(.guidance) li::marker {
+  color: var(--miranda-violet);
+}
+
+/* ---------- Footer ---------- */
+
+.doc-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 10mm;
+  margin-top: 10mm;
+  padding-top: 3mm;
+  border-top: 1px solid var(--line);
+  color: #9893a2;
+  font-size: 6.7pt;
+  letter-spacing: 0.02em;
+}
+
+/* ---------- Print behavior ---------- */
+
+@media print {
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  section {
+    break-inside: auto;
+    page-break-inside: auto;
+  }
+
+  section > h2 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .guidance > li {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
+/* ---------- Screen preview ---------- */
+
+@media screen {
+  body {
+    max-width: 210mm;
+    margin: 12mm auto;
+    padding: 15mm;
+    box-shadow: 0 8px 35px rgba(35, 24, 55, 0.10);
+  }
+
+  .doc-header::before {
+    margin-top: -15mm;
+  }
 }

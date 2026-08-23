@@ -9,13 +9,40 @@
 
 <header class="doc-header">
   <div class="brand-row">
-    <img class="logo" src="logo.png" alt="Miranda">
-    <span class="module-label">Медкарта</span>
+    <div class="brand">
+      <img class="brand-mark" src="miranda-medical-mark.svg" alt="Miranda">
+      <div class="brand-name">
+        <span class="brand-name-main">MIRANDA</span>
+        <span class="brand-name-sub">Персональный ассистент</span>
+      </div>
+    </div>
+
+    <div class="module-label">
+      <span class="module-label-kicker">ПРОФИЛЬ</span>
+      <span class="module-label-name">{{ labels.title }}</span>
+    </div>
   </div>
-  <h1>{{ labels.title }}</h1>
+
+  <div class="header-rule">
+    <span class="header-rule-accent"></span>
+  </div>
+
+  <div class="title-block">
+    <div class="eyebrow">МЕДИЦИНСКАЯ КАРТА</div>
+    <h1>{{ labels.title }}</h1>
+  </div>
+
   <div class="meta">
-    {% if subject %}<span>{{ labels.subject }}: <strong>{{ subject }}</strong></span>{% endif %}
-    <span>{{ labels.generated_at }}: {{ generated_at }}</span>
+    {% if subject %}
+    <div class="meta-item">
+      <span class="meta-label">{{ labels.subject }}</span>
+      <strong>{{ subject }}</strong>
+    </div>
+    {% endif %}
+    <div class="meta-item">
+      <span class="meta-label">{{ labels.generated_at }}</span>
+      <strong>{{ generated_at }}</strong>
+    </div>
   </div>
 </header>
 
@@ -203,6 +230,11 @@
   </table>
 </section>
 {% endif %}
+
+<footer class="doc-footer">
+  <span>Miranda · Медицинский профиль</span>
+  <span>Медицинская информация</span>
+</footer>
 
 </body>
 </html>

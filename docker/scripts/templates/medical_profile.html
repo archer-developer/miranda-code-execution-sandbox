@@ -14,7 +14,7 @@
   </div>
   <h1>{{ labels.title }}</h1>
   <div class="meta">
-    <span>{{ labels.subject }}: <strong>{{ subject }}</strong></span>
+    {% if subject %}<span>{{ labels.subject }}: <strong>{{ subject }}</strong></span>{% endif %}
     <span>{{ labels.generated_at }}: {{ generated_at }}</span>
   </div>
 </header>
@@ -25,8 +25,8 @@
   <ul class="guidance">
     {% for item in nutrition_restrictions %}
     <li>
-      <p class="guidance-text">{{ item.Text }}</p>
-      {% if item.Reason %}<p class="guidance-reason">{{ labels.col_reason }}: {{ item.Reason }}</p>{% endif %}
+      <p class="guidance-text">{{ item.text }}</p>
+      {% if item.reason %}<p class="guidance-reason">{{ labels.col_reason }}: {{ item.reason }}</p>{% endif %}
     </li>
     {% endfor %}
   </ul>
@@ -39,8 +39,8 @@
   <ul class="guidance">
     {% for item in nutrition_recommendations %}
     <li>
-      <p class="guidance-text">{{ item.Text }}</p>
-      {% if item.Reason %}<p class="guidance-reason">{{ labels.col_reason }}: {{ item.Reason }}</p>{% endif %}
+      <p class="guidance-text">{{ item.text }}</p>
+      {% if item.reason %}<p class="guidance-reason">{{ labels.col_reason }}: {{ item.reason }}</p>{% endif %}
     </li>
     {% endfor %}
   </ul>
@@ -161,14 +161,13 @@
   <h2>{{ labels.vital_signs }}</h2>
   <table>
     <thead>
-      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_value }}</th><th>{{ labels.col_unit }}</th><th>{{ labels.col_taken_at }}</th></tr>
+      <tr><th>{{ labels.col_name }}</th><th>{{ labels.col_value }}</th><th>{{ labels.col_taken_at }}</th></tr>
     </thead>
     <tbody>
       {% for v in vital_signs %}
       <tr>
         <td>{{ v.name }}</td>
         <td>{{ v.value }}</td>
-        <td>{{ v.unit }}</td>
         <td>{{ v.taken_at }}</td>
       </tr>
       {% endfor %}

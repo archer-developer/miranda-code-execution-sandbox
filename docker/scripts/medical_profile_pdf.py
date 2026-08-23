@@ -17,26 +17,42 @@ of the same JSON schema produces the same structure and branding:
   - Section order is fixed by the template, not decided per call.
   - A section with an empty list is omitted entirely rather than rendered
     as an empty table — deterministic, not a per-call judgment call.
-  - Lab results are grouped by (taken date, source document) before
-    rendering: miranda-medical-card's own docs/adr/002-structured-profile-
-    response.md documented a real incident where the same indicator name
-    from two different source documents was ambiguous without the
-    document title attached to each row, so every lab-result row here
-    carries its DocumentTitle.
+  - Lab results are grouped by (date, source document) before rendering:
+    miranda-medical-card's own docs/adr/002-structured-profile-response.md
+    documented a real incident where the same indicator name from two
+    different source documents was ambiguous without the document title
+    attached to each row, so every lab-result row here carries its
+    documentSource.
   - Section/column labels live in one LABELS dict below, not scattered
     across the Jinja2 template, so a future per-profile-language pass (not
     implemented here — the input JSON's language is not itself declared
     anywhere in the schema yet) only has one place to touch.
 
-Expects the exact JSON shape medical.profile (miranda-medical-card) returns:
-ActiveDiagnoses, ChronicConditions, ActiveMedications, Allergies,
-Vaccinations, Surgeries, LatestLabResults, LatestVitalSigns,
-NutritionGuidance (each a list of objects, or for NutritionGuidance a
-Restrictions/Recommendations pair) — see that repo's
-internal/mcpserver/profile.go for the authoritative field list. Consumes
-the full structured payload, not a hand-summarized subset, per the same
-ADR's finding that a lossy summary silently starved a PDF-building caller
-of most of the data.
+Expects the exact JSON shape medical.profile (miranda-medical-card) returns
+— confirmed against internal/mcpserver/profile.go's ProfileOutput struct
+AND a live production payload, not just a hand-typed example (see below):
+activeDiagnoses, chronicConditions, activeMedications, allergies,
+vaccinations, surgeries, latestLabResults, latestVitalSigns,
+nutritionGuidance — all camelCase, matching the struct's json tags exactly.
+Notably: activeMedications[].dose is already a single formatted string
+(e.g. "75 мг"), not separate amount/unit fields; allergies[] keys are
+substance/reaction, not name; latestVitalSigns[].value is already a fully
+formatted string (e.g. "120/80" for blood pressure) with no separate unit
+field. Consumes the full structured payload, not a hand-summarized subset,
+per docs/adr/002-structured-profile-response.md's finding that a lossy
+summary silently starved a PDF-building caller of most of the data.
+
+CAUTION for future maintainers: this script's first version was built
+against a JSON example a user pasted by hand, which turned out to use a
+*different*, PascalCase field naming (ActiveDiagnoses, DrugName,
+DoseAmount/DoseUnit, TakenAt, DocumentTitle, ...) that does not match what
+medical.profile actually returns over MCP — that version passed its own
+local fixture test yet failed silently against real data (REQUIRED_KEYS
+just wouldn't match, or worse, sections would render empty). Always
+cross-check a hand-provided JSON sample against the producing service's
+own source (internal/mcpserver/profile.go in miranda-medical-card) or a
+freshly captured live payload (llm.log on the Miranda server) before
+trusting it as a schema fixture.
 """
 import argparse
 import json
@@ -87,24 +103,25 @@ LABELS = {
 
 # Top-level keys expected in a medical.profile payload — checked so a
 # malformed/truncated input fails with a clear message instead of a
-# confusing Jinja2 "no attribute" error mid-render.
+# confusing Jinja2 "no attribute" error mid-render. Matches ProfileOutput's
+# json tags exactly (internal/mcpserver/profile.go, miranda-medical-card).
 REQUIRED_KEYS = (
-    "ActiveDiagnoses",
-    "ChronicConditions",
-    "ActiveMedications",
-    "Allergies",
-    "Vaccinations",
-    "Surgeries",
-    "LatestLabResults",
-    "LatestVitalSigns",
+    "activeDiagnoses",
+    "chronicConditions",
+    "activeMedications",
+    "allergies",
+    "vaccinations",
+    "surgeries",
+    "latestLabResults",
+    "latestVitalSigns",
 )
 
 
 def format_date(value: str) -> str:
-    """Render an RFC3339 timestamp (as medical.profile emits, e.g.
-    '2026-08-11T00:00:00Z') as a plain DD.MM.YYYY date. Falls back to the
-    raw string for anything that doesn't parse, rather than failing the
-    whole render over one malformed date."""
+    """Render a medical.profile date string (plain 'YYYY-MM-DD', per
+    formatOptionalDate in profile.go) as DD.MM.YYYY. Falls back to the raw
+    string for anything that doesn't parse, rather than failing the whole
+    render over one malformed date."""
     if not value:
         return ""
     try:
@@ -115,103 +132,96 @@ def format_date(value: str) -> str:
 
 
 def group_lab_results(results: list[dict]) -> list[dict]:
-    """Sort lab results by (taken date desc, indicator name, document
-    title) so same-named indicators from different source documents land
-    next to each other but stay distinguishable by DocumentTitle, per the
+    """Sort lab results by (date desc, indicator name, source document) so
+    same-named indicators from different source documents land next to
+    each other but stay distinguishable by documentSource, per the
     ambiguity miranda-medical-card's ADR-002 documented."""
     return sorted(
         results,
-        key=lambda r: (r.get("TakenAt", ""), r.get("IndicatorName", ""), r.get("DocumentTitle", "")),
+        key=lambda r: (r.get("date", ""), r.get("name", ""), r.get("documentSource", "")),
         reverse=True,
     )
 
 
 def normalize_diagnosis(item: dict) -> dict:
     return {
-        "name": item.get("Name", ""),
-        "diagnosed_at": format_date(item.get("DiagnosedAt", "")),
-        "overdue": bool(item.get("Overdue")),
+        "name": item.get("name", ""),
+        "diagnosed_at": format_date(item.get("diagnosedAt", "")),
+        "overdue": bool(item.get("overdue")),
     }
 
 
 def normalize_medication(item: dict) -> dict:
-    amount = item.get("DoseAmount") or 0
-    unit = item.get("DoseUnit") or ""
-    dose = f"{amount:g} {unit}".strip() if amount else unit
+    # dose is already a fully formatted "<amount> <unit>" string
+    # (MedicationSummaryOutput.Dose, built server-side) — no
+    # amount/unit split to recombine here.
     return {
-        "name": item.get("DrugName", ""),
-        "dose": dose,
-        "frequency": item.get("Frequency", ""),
-        "started_at": format_date(item.get("StartedAt", "")),
+        "name": item.get("name", ""),
+        "dose": item.get("dose", ""),
+        "frequency": item.get("frequency", ""),
+        "started_at": format_date(item.get("startedAt", "")),
     }
 
 
 def normalize_procedure(item: dict) -> dict:
-    """Shared shape for Vaccinations/Surgeries — both are plain
-    name+date "procedure" records in the example payload."""
+    """Shared shape for vaccinations/surgeries — both are plain
+    name+date ProcedureSummaryOutput records."""
     return {
-        "name": item.get("Name", ""),
-        "performed_at": format_date(item.get("PerformedAt", "")),
+        "name": item.get("name", ""),
+        "performed_at": format_date(item.get("performedAt", "")),
     }
 
 
 def normalize_allergy(item: dict) -> dict:
-    # NOTE: the fixture used to build this script has an empty Allergies
-    # array, so these field names (Name/Substance/Allergen, Reaction,
-    # Severity) are a best-effort guess at medical.profile's
-    # AllergySummaryOutput shape, not confirmed against a populated
-    # example. Adjust here (only here) once a real payload is available.
-    name = item.get("Name") or item.get("Substance") or item.get("Allergen") or ""
-    extra = ", ".join(
-        str(item[k]) for k in ("Reaction", "Severity") if item.get(k)
-    )
-    return {"name": name, "detail": extra}
+    return {
+        "name": item.get("substance", ""),
+        "detail": item.get("reaction", ""),
+    }
 
 
 def normalize_vital(item: dict) -> dict:
-    # NOTE: same caveat as normalize_allergy — LatestVitalSigns is empty
-    # in the fixture this script was built against, so the field names
-    # below (mirroring LabResultSummaryOutput's shape) are a best-effort
-    # guess, not a confirmed schema.
+    # value is already a fully formatted string (e.g. "120/80" for blood
+    # pressure, VitalSignSummaryOutput.Value) — no separate unit field.
     return {
-        "name": item.get("IndicatorName") or item.get("Name") or "",
-        "value": item.get("Value") if item.get("Value") not in (None, "") else item.get("QualitativeValue", ""),
-        "unit": item.get("Unit", ""),
-        "taken_at": format_date(item.get("TakenAt") or item.get("RecordedAt") or ""),
+        "name": item.get("name", ""),
+        "value": item.get("value", ""),
+        "taken_at": format_date(item.get("date", "")),
     }
 
 
 def normalize_lab_result(item: dict) -> dict:
-    value = item.get("Value") if item.get("Value") not in (None, "") else item.get("QualitativeValue", "")
+    value = item.get("value")
+    if value in (None, ""):
+        value = item.get("qualitativeValue", "")
     return {
-        "name": item.get("IndicatorName", ""),
+        "name": item.get("name", ""),
         "value": value,
-        "unit": item.get("Unit", ""),
-        "taken_at": format_date(item.get("TakenAt", "")),
-        "document": item.get("DocumentTitle", ""),
+        "unit": item.get("unit", ""),
+        "taken_at": format_date(item.get("date", "")),
+        "document": item.get("documentSource", ""),
     }
 
 
-def build_context(profile: dict) -> dict:
-    nutrition = profile.get("NutritionGuidance") or {}
+def build_context(profile: dict, subject: str) -> dict:
+    nutrition = profile.get("nutritionGuidance") or {}
     return {
         "labels": LABELS,
-        "subject": profile.get("UserID", ""),
+        "subject": subject,
         "generated_at": datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M UTC"),
-        "active_diagnoses": [normalize_diagnosis(d) for d in profile.get("ActiveDiagnoses") or []],
-        "chronic_conditions": [normalize_diagnosis(d) for d in profile.get("ChronicConditions") or []],
-        "active_medications": [normalize_medication(m) for m in profile.get("ActiveMedications") or []],
-        "allergies": [normalize_allergy(a) for a in profile.get("Allergies") or []],
-        "vaccinations": [normalize_procedure(v) for v in profile.get("Vaccinations") or []],
-        "surgeries": [normalize_procedure(s) for s in profile.get("Surgeries") or []],
-        "lab_results": [normalize_lab_result(r) for r in group_lab_results(profile.get("LatestLabResults") or [])],
-        "vital_signs": [normalize_vital(v) for v in profile.get("LatestVitalSigns") or []],
-        "nutrition_restrictions": nutrition.get("Restrictions") or [],
-        "nutrition_recommendations": nutrition.get("Recommendations") or [],
+        "active_diagnoses": [normalize_diagnosis(d) for d in profile.get("activeDiagnoses") or []],
+        "chronic_conditions": [normalize_diagnosis(d) for d in profile.get("chronicConditions") or []],
+        "active_medications": [normalize_medication(m) for m in profile.get("activeMedications") or []],
+        "allergies": [normalize_allergy(a) for a in profile.get("allergies") or []],
+        "vaccinations": [normalize_procedure(v) for v in profile.get("vaccinations") or []],
+        "surgeries": [normalize_procedure(s) for s in profile.get("surgeries") or []],
+        "lab_results": [normalize_lab_result(r) for r in group_lab_results(profile.get("latestLabResults") or [])],
+        "vital_signs": [normalize_vital(v) for v in profile.get("latestVitalSigns") or []],
+        "nutrition_restrictions": nutrition.get("restrictions") or [],
+        "nutrition_recommendations": nutrition.get("recommendations") or [],
     }
 
 
-def render_pdf(profile: dict, out_path: str) -> int:
+def render_pdf(profile: dict, subject: str, out_path: str) -> int:
     # Imported lazily so --help doesn't pay weasyprint's import cost (it
     # shells out to fontconfig/Cairo on import) just to print usage.
     from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -222,7 +232,7 @@ def render_pdf(profile: dict, out_path: str) -> int:
         autoescape=select_autoescape(["html"]),
     )
     template = env.get_template("medical_profile.html")
-    html = template.render(**build_context(profile))
+    html = template.render(**build_context(profile, subject))
 
     HTML(string=html, base_url=str(TEMPLATE_DIR)).write_pdf(out_path)
     return os.path.getsize(out_path)
@@ -232,6 +242,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("profile_json", help="Path to a JSON file matching medical.profile's output shape")
+    parser.add_argument("--subject", default="",
+                         help="Whose profile this is (the userId/subjectId medical.profile was called "
+                              "with) — ProfileOutput itself carries no such field, so pass it explicitly "
+                              "if you want it shown in the document header. Omit to leave it blank.")
     parser.add_argument("--out", default=None,
                          help="Output PDF path (default: <profile_json> with .pdf extension)")
     args = parser.parse_args()
@@ -246,7 +260,7 @@ def main() -> None:
         sys.exit(1)
 
     out_path = args.out or str(Path(args.profile_json).with_suffix(".pdf"))
-    size_bytes = render_pdf(profile, out_path)
+    size_bytes = render_pdf(profile, args.subject, out_path)
 
     print(f"pdf_path: {out_path}")
     print(f"size_bytes: {size_bytes}")

@@ -1,0 +1,8 @@
+{
+  "name": "transcribe",
+  "language": "python",
+  "entrypoint": "main.py",
+  "summary": "Transcribes audio/video to text with faster-whisper, chunked for long files. Use instead of calling WhisperModel yourself.",
+  "usage": "python3 main.py <audio_path> [--model small] [--language ru] [--start <seconds>] [--duration <seconds>] [--out <path>]",
+  "requires_session": false
+}

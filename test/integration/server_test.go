@@ -92,8 +92,10 @@ func TestServer_ListTools(t *testing.T) {
 
 	res, err := session.ListTools(context.Background(), nil)
 	require.NoError(t, err)
-	require.Len(t, res.Tools, 1)
-	assert.Equal(t, "execute_code", res.Tools[0].Name)
+	require.Len(t, res.Tools, 2)
+	names := []string{res.Tools[0].Name, res.Tools[1].Name}
+	assert.Contains(t, names, "execute_code")
+	assert.Contains(t, names, "list_scripts")
 }
 
 func TestServer_CallTool_ValidCode(t *testing.T) {

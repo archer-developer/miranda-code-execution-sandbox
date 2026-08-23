@@ -39,10 +39,11 @@ type Config struct {
 	// directory sandbox.Dockerfile's `COPY docker/scripts/ /opt/scripts/`
 	// bakes into the runtime image — see scripts/deploy.sh, which syncs
 	// this directory to the server right before rebuilding that image, so
-	// the two are always in lockstep post-deploy). Scanned at startup to
-	// build the execute_code/execute_in_session tool descriptions' script
-	// catalog (internal/mcpserver/scripts.go) — see that file's doc
-	// comment for why this replaced a hand-maintained sentence.
+	// the two are always in lockstep post-deploy). Scanned at startup for
+	// script-name/meta.json subdirectories to back the list_scripts MCP
+	// tool (internal/mcpserver/scripts.go) — see that file's doc comment
+	// for the full directory convention and why it replaced two earlier,
+	// less scalable approaches.
 	ScriptsDir string         `yaml:"scripts_dir"`
 	Sandbox    SandboxConfig  `yaml:"sandbox"`
 	Sessions   SessionsConfig `yaml:"sessions"`

@@ -70,7 +70,8 @@ func CapabilityNote(mimeType string) string {
 	switch mainType {
 	case "audio":
 		return "For transcription, run the pre-baked helper instead of calling " +
-			"faster-whisper directly: `python3 /opt/scripts/transcribe.py <path>`. " +
+			"faster-whisper directly: `python3 /opt/scripts/transcribe/main.py <path>` " +
+			"(see list_scripts for the exact current invocation). " +
 			"It already uses the compute_type/cpu_threads/beam_size settings " +
 			"that actually work within this sandbox's CPU and memory budget — " +
 			"hand-rolled WhisperModel(...) calls have repeatedly hit OOMs " +

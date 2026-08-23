@@ -1,59 +1,66 @@
 package mcpserver
 
 import (
-	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"log/slog"
+
 	"github.com/stretchr/testify/assert"
 )
 
-func TestScriptCatalog_ListsMarkedScriptsSortedByFilename(t *testing.T) {
+func TestLoadScripts_ReadsMetaJSONSortedByName(t *testing.T) {
 	dir := t.TempDir()
-	writeScript(t, dir, "z_script.py", "# catalog: does z things\n")
-	writeScript(t, dir, "a_script.py", "# catalog: does a things\n")
-	writeScript(t, dir, "unmarked.py", "# just a comment, no marker\n")
-	writeScript(t, dir, "not_python.txt", "# catalog: should be ignored, not .py\n")
+	writeScriptDir(t, dir, "z_script", `{"name":"z_script","language":"python","entrypoint":"main.py","summary":"does z things","usage":"python3 main.py","requires_session":false}`)
+	writeScriptDir(t, dir, "a_script", `{"name":"a_script","language":"bash","entrypoint":"main.sh","summary":"does a things","usage":"bash main.sh","requires_session":true}`)
 
-	got := scriptCatalog(dir, slog.Default())
+	got := loadScripts(dir, slog.Default())
 
-	assert.Contains(t, got, "a_script.py: does a things")
-	assert.Contains(t, got, "z_script.py: does z things")
-	assert.NotContains(t, got, "unmarked")
-	assert.NotContains(t, got, "not_python")
-	// a_script.py must appear before z_script.py (sorted output).
-	assert.Less(t, indexOf(t, got, "a_script.py"), indexOf(t, got, "z_script.py"))
-}
-
-func TestScriptCatalog_EmptyWhenDirMissing(t *testing.T) {
-	got := scriptCatalog(filepath.Join(t.TempDir(), "does-not-exist"), slog.Default())
-	assert.Equal(t, "", got)
-}
-
-func TestScriptCatalog_EmptyWhenNoScriptsAreMarked(t *testing.T) {
-	dir := t.TempDir()
-	writeScript(t, dir, "unmarked.py", "print('hi')\n")
-
-	got := scriptCatalog(dir, slog.Default())
-	assert.Equal(t, "", got)
-}
-
-func writeScript(t *testing.T, dir, name, content string) {
-	t.Helper()
-	err := os.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env python3\n"+content), 0o644)
-	assert.NoError(t, err)
-}
-
-func indexOf(t *testing.T, haystack, needle string) int {
-	t.Helper()
-	i := -1
-	for n := 0; n+len(needle) <= len(haystack); n++ {
-		if haystack[n:n+len(needle)] == needle {
-			i = n
-			break
-		}
+	if assert.Len(t, got, 2) {
+		assert.Equal(t, "a_script", got[0].Name)
+		assert.Equal(t, "does a things", got[0].Summary)
+		assert.True(t, got[0].RequiresSession)
+		assert.Equal(t, "z_script", got[1].Name)
+		assert.False(t, got[1].RequiresSession)
 	}
-	assert.GreaterOrEqual(t, i, 0, "expected %q to contain %q", haystack, needle)
-	return i
+}
+
+func TestLoadScripts_SkipsDirectoriesWithoutValidMeta(t *testing.T) {
+	dir := t.TempDir()
+	writeScriptDir(t, dir, "good", `{"name":"good","entrypoint":"main.py","summary":"fine"}`)
+	writeScriptDir(t, dir, "no_meta", "")
+	writeScriptDir(t, dir, "bad_json", "not json")
+	writeScriptDir(t, dir, "missing_required_fields", `{"summary":"no name or entrypoint"}`)
+
+	got := loadScripts(dir, slog.Default())
+
+	if assert.Len(t, got, 1) {
+		assert.Equal(t, "good", got[0].Name)
+	}
+}
+
+func TestLoadScripts_EmptyWhenDirMissing(t *testing.T) {
+	got := loadScripts(filepath.Join(t.TempDir(), "does-not-exist"), slog.Default())
+	assert.Empty(t, got)
+}
+
+func TestScriptCatalogHint_EmptyWhenNoScripts(t *testing.T) {
+	assert.Equal(t, "", scriptCatalogHint(nil))
+}
+
+func TestScriptCatalogHint_MentionsListScriptsWhenScriptsExist(t *testing.T) {
+	hint := scriptCatalogHint([]scriptMeta{{Name: "transcribe"}})
+	assert.Contains(t, hint, "list_scripts")
+}
+
+// writeScriptDir creates <dir>/<name>/ and, if metaJSON is non-empty,
+// writes it as that script's meta.json.
+func writeScriptDir(t *testing.T, dir, name, metaJSON string) {
+	t.Helper()
+	scriptDir := filepath.Join(dir, name)
+	assert.NoError(t, os.MkdirAll(scriptDir, 0o755))
+	if metaJSON != "" {
+		assert.NoError(t, os.WriteFile(filepath.Join(scriptDir, scriptMetaFile), []byte(metaJSON), 0o644))
+	}
 }

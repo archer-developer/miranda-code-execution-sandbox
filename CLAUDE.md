@@ -167,7 +167,7 @@ hosts the file itself and hands the model a URI:
    `Content-Type`, falling back to sniffing the first 512 bytes.
    The tool response includes a `capability_note` for file types that require
    additional libraries or tooling (e.g. audio files point at
-   `/opt/scripts/transcribe.py`, a baked-in `faster-whisper` wrapper — see
+   `/opt/scripts/transcribe/main.py`, a baked-in `faster-whisper` wrapper — see
    "Pre-installed scripts" below — `Pillow` for images).
 
 There is deliberately no tool anywhere in this server that accepts raw file
@@ -260,38 +260,66 @@ values to match that host's actual core count.
 
 `docker/scripts/` on the host is copied wholesale into `/opt/scripts/` in
 the image (one `COPY docker/scripts/ /opt/scripts/` in `sandbox.Dockerfile`,
-not a line per file) — add a new script by dropping a file in that
-directory, no Dockerfile edit needed. It exists for tasks worth solving once
-in a real script rather than leaving every calling model to reinvent the
-right library calls and parameters per request — which is exactly what went
-wrong before this existed: a real transcription attempt tried
-`compute_type` default (OOMs on CPU), then `cpu_threads=4` under a 1-CPU
-cgroup quota (oversubscribed, throttled worse than 1 thread would have
-been), then `"tiny"` (not pre-baked, blocked by `HF_HUB_OFFLINE`), and never
-finished a 109s file even at a 300s timeout.
+not a line per file). It exists for tasks worth solving once in a real
+script rather than leaving every calling model to reinvent the right
+library calls and parameters per request — which is exactly what went wrong
+before this existed: a real transcription attempt tried `compute_type`
+default (OOMs on CPU), then `cpu_threads=4` under a 1-CPU cgroup quota
+(oversubscribed, throttled worse than 1 thread would have been), then
+`"tiny"` (not pre-baked, blocked by `HF_HUB_OFFLINE`), and never finished a
+109s file even at a 300s timeout.
 
-**How a calling model learns these scripts exist** — two mechanisms, not
-one, because neither alone covers every case:
+**Directory convention**: each script gets its own subdirectory —
+`docker/scripts/<name>/<entrypoint>` plus a required `<name>/meta.json`
+(`{"name", "language", "entrypoint", "summary", "usage",
+"requires_session"}` — see `docker/scripts/*/meta.json` for the two real
+examples, and `internal/mcpserver/scripts.go`'s `scriptMeta` doc comment for
+what each field means). Adding a script is "make a new subdirectory with an
+entrypoint and a meta.json", no Go source edit required. Still baked into
+the image at build time, not a runtime-writable/bind-mounted directory —
+see `scriptMeta`'s doc comment for why that trade-off (rebuild-to-add vs.
+keeping ephemeral containers' `--read-only`/network-isolated immutability
+invariant intact) was made deliberately, not by default.
+
+**How a calling model learns these scripts exist** — three mechanisms,
+layered so a gap in one doesn't lose the model entirely:
+- **`list_scripts`**, a dedicated MCP tool (`internal/mcpserver/scripts.go`)
+  listing every script's `summary`, `usage`, and `requires_session`. This
+  replaced two earlier, less scalable approaches in sequence: first a
+  hand-maintained sentence naming each script directly in the
+  `execute_code`/`execute_in_session` descriptions (which had already
+  drifted once — `execute_code`'s description still only mentioned "audio
+  transcription" after `medical_profile_pdf` was added, because only
+  `execute_in_session`'s was updated by hand), then a `# catalog: <summary>`
+  marker comment scanned out of each flat script file (fixed the drift, but
+  every `execute_code`/`execute_in_session` call still paid the growing
+  catalog's token cost even for trivial one-off code with no plausible use
+  for any script). `list_scripts` is called on demand instead, keeping that
+  per-call cost constant.
 - The `execute_code`/`execute_in_session` tool descriptions
-  (`internal/mcpserver/server.go`, `sessions.go`) carry a standing line
-  pointing at `/opt/scripts/` (`ls` it, then `<script> --help`). This is the
-  generic, always-visible path — it works even when no file was uploaded
-  through `upload_file` at all, and needs no update when a new script is
-  added.
+  (`internal/mcpserver/server.go`, `sessions.go`) still carry one short,
+  constant-cost line (`scriptCatalogHint`) pointing at `list_scripts` — the
+  generic, always-visible nudge that works even when no file was uploaded
+  through `upload_file` at all. Deliberately *not* removed in favor of
+  `list_scripts` alone: a tool the model must proactively call has the same
+  discoverability risk that caused the original drift-to-prose problem in
+  the first place (see git history around when `list_scripts` was added) —
+  this line is the fallback that doesn't depend on the model choosing to
+  act on it.
 - `filestage.CapabilityNote` gives a specific, just-in-time pointer at the
   moment it's most relevant: uploading an audio file's `capability_note`
-  names `/opt/scripts/transcribe.py` directly, rather than describing
+  names `/opt/scripts/transcribe/main.py` directly, rather than describing
   `WhisperModel(...)` usage generically. Update this whenever a script's
   purpose maps to a MIME type/file category, in addition to (not instead of)
-  the generic pointer above.
+  the two mechanisms above.
 
-**`transcribe.py`** (first script in the directory) wraps faster-whisper
-with the parameters known to actually work in this sandbox —
-`compute_type="int8"`, `cpu_threads` matching `sessions.cpu_limit` above,
-`beam_size=1`, `vad_filter=True`. It chunks in `DEFAULT_CHUNK_SECONDS` (60s)
-pieces *by default*, even if the caller passes no `--start`/`--duration` at
-all — a lone `python3 transcribe.py <file>` on a long recording still only
-processes the first 60s and reports `next_start`/`remaining_seconds`,
+**`transcribe/main.py`** wraps faster-whisper with the parameters known to
+actually work in this sandbox — `compute_type="int8"`, `cpu_threads`
+matching `sessions.cpu_limit` above, `beam_size=1`, `vad_filter=True`. It
+chunks in `DEFAULT_CHUNK_SECONDS` (120s) pieces *by default*, even if the
+caller passes no `--start`/`--duration` at all — a lone
+`python3 main.py <file>` on a long recording still only processes the first
+120s and reports `next_start`/`remaining_seconds`,
 rather than one process attempting the whole file. Each invocation appends
 its chunk's text to a transcript file in `/workspace`, so a caller
 transcribes a long file as a sequence of `execute_in_session` calls (one

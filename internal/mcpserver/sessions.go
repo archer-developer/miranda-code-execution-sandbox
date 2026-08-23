@@ -104,11 +104,7 @@ func RegisterSessionTools(
 			"and environment persist. Working directory is /workspace, where " +
 			"uploaded files land. Use pip install (bash) to install packages before " +
 			"using them. Returns stdout, stderr, exit code, and timed_out. " +
-			"Check /opt/scripts/ before hand-writing code for a common " +
-			"repeated task — a pre-installed script there has usually " +
-			"already been tuned to this sandbox's resource limits, and for " +
-			"long-running tasks may support chunking across multiple calls. " +
-			scriptCatalog(scriptsDir, logger) +
+			scriptCatalogHint(loadScripts(scriptsDir, logger)) +
 			"For PDF generation: reportlab, weasyprint, pypdf, and pillow are " +
 			"already pip-installed — no need to install another PDF library. " +
 			"Cyrillic/Unicode-capable fonts (DejaVu, Liberation, Noto) are " +

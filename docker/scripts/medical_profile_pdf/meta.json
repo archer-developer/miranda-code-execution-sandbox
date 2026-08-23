@@ -1,0 +1,8 @@
+{
+  "name": "medical_profile_pdf",
+  "language": "python",
+  "entrypoint": "main.py",
+  "summary": "Renders a medical.profile JSON payload into a fixed-template, branded PDF. Use instead of hand-writing reportlab/weasyprint code for this.",
+  "usage": "python3 main.py <profile_json> [--subject <userId>] [--out <path>]",
+  "requires_session": true
+}

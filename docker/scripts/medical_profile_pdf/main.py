@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# catalog: Renders a medical.profile JSON payload into a fixed-template, branded PDF. Use instead of hand-writing reportlab/weasyprint code for this.
 """Baked-in medical.profile -> PDF renderer (installed at
-/opt/scripts/medical_profile_pdf.py).
+/opt/scripts/medical_profile_pdf/main.py; see meta.json in this same
+directory for the one-line summary the list_scripts MCP tool surfaces).
 
 Exists for the same reason transcribe.py does: leaving PDF layout to
 whatever code a calling model writes on the fly is how you get a different

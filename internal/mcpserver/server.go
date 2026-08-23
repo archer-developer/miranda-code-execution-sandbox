@@ -51,10 +51,11 @@ type ExecuteCodeOutput struct {
 // New builds the MCP server exposing execute_code, backed by executor (a
 // *sandbox.Runner in production, a fake in tests). cfg supplies the
 // request-shaping limits (default/max timeout, max code size) that toRequest
-// enforces before a call ever reaches executor. scriptsDir is scanned for
-// `# catalog:`-marked scripts to list by name in execute_code's description
-// (config.Config.ScriptsDir in production; see scripts.go's doc comment —
-// pass "" to omit the catalog, e.g. from a test that doesn't care). logger
+// enforces before a call ever reaches executor. scriptsDir is scanned once
+// here for pre-installed scripts (config.Config.ScriptsDir in production;
+// see scripts.go's doc comment — pass "" if there are none, e.g. from a
+// test that doesn't care) to register list_scripts and to fold a short,
+// constant-cost pointer at it into execute_code's own description. logger
 // follows Miranda's constructor convention (see e.g.
 // internal/httpapi.NewServer): a nil logger falls back to slog.Default()
 // rather than requiring every caller, including tests, to supply one.
@@ -63,6 +64,9 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig, scriptsDir string,
 		logger = slog.Default()
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
+
+	scripts := loadScripts(scriptsDir, logger)
+	registerListScriptsTool(server, scripts)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "execute_code",
@@ -75,10 +79,7 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig, scriptsDir string,
 			"enough — no setup or cleanup required. " +
 			"The sandbox has no network access, no access to any host " +
 			"filesystem, and nothing persists between calls. " +
-			"Check /opt/scripts/ before hand-writing code for a common " +
-			"repeated task — a pre-installed script there has usually " +
-			"already been tuned to this sandbox's resource limits. " +
-			scriptCatalog(scriptsDir, logger),
+			scriptCatalogHint(scripts),
 	}, newHandler(executor, cfg, logger))
 
 	return server

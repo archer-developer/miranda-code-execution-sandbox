@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
@@ -16,6 +17,15 @@ import (
 // it over stdin — so every element is either a fixed hardening flag or a
 // value drawn from validated config, never from request.Code: there is no
 // argv-injection surface by construction.
+//
+// Deliberately does NOT pass --network=none: this container type used to be
+// fully network-isolated (previously the single biggest constraint this
+// sandbox had), but that made even baked-in scripts that need outbound
+// access (e.g. docker/scripts/nas_download, talking to a LAN NAS) unusable
+// without first creating a session. See CLAUDE.md's "Network note" for the
+// trade-off this reintroduces: any execute_code snippet can now reach the
+// network, including whatever cfg.PassthroughEnv forwards below — not just
+// deliberately-authored scripts.
 func runArgv(cfg config.SandboxConfig, containerName string, lang Language) ([]string, error) {
 	entrypoint, err := interpreterArgv(lang)
 	if err != nil {
@@ -27,7 +37,6 @@ func runArgv(cfg config.SandboxConfig, containerName string, lang Language) ([]s
 		"--name", containerName,
 		"-i",
 		"--pull=never",
-		"--network=none",
 		"--cpus", cfg.CPULimit,
 		"--memory", cfg.MemoryLimit,
 		"--memory-swap", cfg.MemoryLimit, // equal to --memory: disables swap entirely
@@ -40,8 +49,17 @@ func runArgv(cfg config.SandboxConfig, containerName string, lang Language) ([]s
 		"--ulimit", "nofile=256:256",
 		"--ulimit", "nproc=128:128",
 		"--label", "managed-by=code-execution-sandbox",
-		cfg.Image,
 	}
+	// Forward whichever env vars this deployment's config.yaml opted into
+	// via sandbox.passthrough_env — see PassthroughEnv's doc comment in
+	// internal/config/config.go. A name with no value in the orchestrator's
+	// own environment is skipped rather than forwarded as NAME= (empty).
+	for _, name := range cfg.PassthroughEnv {
+		if value, ok := os.LookupEnv(name); ok {
+			args = append(args, "--env", name+"="+value)
+		}
+	}
+	args = append(args, cfg.Image)
 	return append(args, entrypoint...), nil
 }
 

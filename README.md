@@ -1,8 +1,8 @@
 # code-execution-sandbox
 
 An MCP server that gives an LLM one tool, `execute_code`: run a short
-bash or python program in an isolated, network-disabled Docker container and
-get back its stdout, stderr, and exit code. It's a standalone Go service —
+bash or python program in an isolated Docker container and get back its
+stdout, stderr, and exit code. It's a standalone Go service —
 a sibling project to [Miranda](../miranda), not a package inside it — meant
 to be wired into Miranda (or any other MCP client) as one more tool source.
 
@@ -150,12 +150,14 @@ configured here. Miranda will then expose the tool as `code_exec_execute_code`
 ## Security model
 
 See `CLAUDE.md` for the full write-up. Summary: every call runs in a fresh,
-`--rm`'d container with `--network=none`, a read-only root filesystem (only
-a small `noexec` tmpfs at `/tmp`), `--cap-drop=ALL`, `--security-opt
-no-new-privileges`, a non-root user, and hard CPU/memory/pids/time limits.
-Code is piped over stdin, never placed in argv or a shell string, so there's
-no injection surface. Nothing persists between calls, and no host filesystem
-or Docker socket is ever exposed to the sandboxed process.
+`--rm`'d container with a read-only root filesystem (only a small `noexec`
+tmpfs at `/tmp`), `--cap-drop=ALL`, `--security-opt no-new-privileges`, a
+non-root user, and hard CPU/memory/pids/time limits. Code is piped over
+stdin, never placed in argv or a shell string, so there's no injection
+surface. Nothing persists between calls, and no host filesystem or Docker
+socket is ever exposed to the sandboxed process. The container does have
+outbound network access (see CLAUDE.md's "Network note" for why) — it is
+not network-isolated.
 
 ## Project layout
 

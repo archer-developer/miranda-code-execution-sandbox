@@ -70,15 +70,18 @@ func New(executor sandbox.Executor, cfg config.SandboxConfig, scriptsDir string,
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "execute_code",
-		Description: "Execute a short bash or python program in an isolated, " +
-			"network-disabled sandbox container and return its stdout, stderr, " +
-			"and exit code. Use this for calculations, data processing, text " +
-			"analysis, or anything more reliably done by actually running code " +
-			"than by reasoning about it in text. " +
+		Description: "Execute a short bash or python program in an isolated " +
+			"sandbox container and return its stdout, stderr, and exit code. " +
+			"Use this for calculations, data processing, text analysis, or " +
+			"anything more reliably done by actually running code than by " +
+			"reasoning about it in text. " +
 			"Prefer this over create_session whenever a single execution is " +
-			"enough — no setup or cleanup required. " +
-			"The sandbox has no network access, no access to any host " +
-			"filesystem, and nothing persists between calls. " +
+			"enough — no setup or cleanup required, and the container has " +
+			"outbound network access (e.g. for a pre-installed script that " +
+			"calls another service on the LAN or internet — see list_scripts). " +
+			"The sandbox has no access to any host filesystem, and nothing " +
+			"persists between calls — use create_session instead if you need " +
+			"state to survive across multiple calls or need to upload/download files. " +
 			scriptCatalogHint(scripts),
 	}, newHandler(executor, cfg, logger))
 

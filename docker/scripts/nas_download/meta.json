@@ -1,0 +1,8 @@
+{
+  "name": "nas_download",
+  "language": "python",
+  "entrypoint": "main.py",
+  "summary": "Queues a magnet link or URL for download on the NAS via Synology Download Station's API, or lists current tasks. Reads NAS credentials from the environment, never from arguments. Works from a single execute_code call, no session needed.",
+  "usage": "python3 main.py create '<magnet-or-url>' [--destination video] | python3 main.py list",
+  "requires_session": false
+}

@@ -43,7 +43,7 @@ MCP client --Streamable HTTP--> httpserver (bearer auth) --> mcpserver
                   docker run (hardened flags)         docker exec / docker cp
                               │                         (into long-lived container)
                               ▼                                     ▼
-                  fresh, --rm'd, network-isolated     miranda-sess-<id> container
+                  fresh, --rm'd, network-enabled      miranda-sess-<id> container
                   ephemeral container                 (network-enabled, writable /workspace)
 
 File upload (out-of-band, caller hosts the bytes — this server pulls, it never accepts a push):
@@ -104,18 +104,26 @@ This is the actual security boundary; read it before changing it.
 | Flag | Why |
 |---|---|
 | `--rm --pull=never` | No lingering containers; never silently pulls a different image than the one built locally |
-| `--network=none` | No network access at all — the single biggest constraint; blocks exfiltration and abuse regardless of what the code tries |
 | `--read-only` + `--tmpfs /tmp:...,noexec,nosuid` | No writable filesystem except a small `noexec` tmpfs — code can't persist anything or write-then-execute a binary |
 | `--cap-drop=ALL --security-opt no-new-privileges` | No Linux capabilities, no privilege escalation via setuid binaries |
 | `--user 65532:65532` | Runs as a fixed non-root uid (matches the image's `sandbox` user) |
 | `--memory/--memory-swap/--cpus/--pids-limit` | Hard resource caps per container (swap disabled entirely — `--memory-swap` set equal to `--memory`) |
 | `--ulimit nofile/nproc` | Belt-and-suspenders process/fd limits inside the container |
-| No `-v`/bind mounts, no `-e`/env passthrough | Zero host filesystem exposure and no secrets leak into the sandbox by construction — there is currently no file-in/file-out support at all; that's a deliberate v1 scope cut, not an oversight (see README) |
+| No `-v`/bind mounts | Zero host filesystem exposure by construction — there is currently no file-in/file-out support at all; that's a deliberate v1 scope cut, not an oversight (see README) |
+| `--env` (credential passthrough) | opt-in allowlist (`sandbox.passthrough_env`) — see "Credential passthrough" in the "Session-scoped containers" section below |
 
-This is the same posture Anthropic's own code-execution tool uses: a fresh,
-disposable, network-isolated sandbox per invocation with hard resource/time
-limits and no ambient credentials, rather than a shared long-lived
-interpreter process.
+**No longer network-isolated**: this container type used to run with
+`--network=none` — previously the single biggest constraint here, blocking
+exfiltration and abuse regardless of what the code tried. It was dropped so
+that baked-in scripts needing outbound access (e.g.
+`docker/scripts/nas_download`, talking to a LAN NAS) don't require a session
+just to reach the network — see "Network note" below for the full trade-off.
+Every other hardening flag in this table still applies unchanged: this is a
+network-access decision, not a general loosening of the container's posture.
+
+This is the same general posture Anthropic's own code-execution tool uses —
+a fresh, disposable sandbox per invocation with hard resource/time limits —
+minus network isolation specifically, for the reason above.
 
 ## Session-scoped containers
 
@@ -222,13 +230,17 @@ needs multiple files back should `tar`/`zip` them first via
 
 The key trade-off: session containers must be able to install packages (`pip
 install`) and write files, which requires relaxing some of the ephemeral
-container's stricter constraints.
+container's stricter constraints. Network access and credential passthrough
+are no longer part of that trade-off — both container types now share the
+same posture on those two axes (see "Network note" and "Credential
+passthrough" below); what's left below is genuinely session-specific.
 
 | Flag | Ephemeral (`execute_code`) | Session (`execute_in_session`) | Why |
 |---|---|---|---|
-| `--network=none` | ✓ (no network) | — (full outbound) | Session needs `pip install`; see note below |
+| `--network=none` | — (full outbound) | — (full outbound) | Both now have network — see "Network note" below |
 | `--read-only` | ✓ | — | `/workspace` must be writable |
 | `--rm` | ✓ | — (`--detach` instead) | Container lives until Destroy |
+| `--env` (credential passthrough) | opt-in allowlist (`sandbox.passthrough_env`) | opt-in allowlist (`sandbox.passthrough_env`) | Shared config — see "Credential passthrough" below |
 | `--user 65532:65532` | ✓ | ✓ | Same non-root uid |
 | `--cap-drop=ALL` | ✓ | ✓ | Same capability restrictions |
 | `--security-opt no-new-privileges` | ✓ | ✓ | Same |
@@ -356,16 +368,31 @@ currently just ~15-20s per chunk, which a 60s default chunk length already
 amortizes reasonably. Don't add this without evidence the reload cost is
 actually the bottleneck in practice.
 
-**Network note**: session containers have unrestricted outbound internet access,
-not just access to PyPI. This is an intentional trade-off for the home
-assistant use case: the threat model is a trusted personal model misbehaving,
-not an adversarial user injecting code, and per-call `pip install` is
-unusable without any network. If you need stronger isolation, the right fix
-is egress filtering at the Docker network layer (a custom bridge network
-with an outbound HTTP proxy whitelisting `pypi.org` and
-`files.pythonhosted.org`), not restoring `--network=none` wholesale. Don't
-run session containers with untrusted, externally-sourced code — use the
-ephemeral `execute_code` tool for that.
+**Network note**: both session containers *and* ephemeral `execute_code`
+containers have unrestricted outbound internet access, not just access to
+PyPI. This is an intentional trade-off for the home assistant use case: the
+threat model is a trusted personal model misbehaving, not an adversarial
+user injecting code. Sessions need it for per-call `pip install`; ephemeral
+containers were made to match (dropping their earlier `--network=none`) so
+that baked-in scripts needing outbound access — e.g.
+`docker/scripts/nas_download`, talking to a LAN NAS — work from a single
+`execute_code` call instead of requiring a session just to reach the
+network.
+
+**This removed the one tier of this system that was network-isolated.**
+Before this change, "run it in ephemeral `execute_code`, not a session" was
+the actual answer to "how do I run something less trusted" — that answer no
+longer holds, because neither container type is network-isolated anymore.
+If a future caller genuinely needs an isolated-execution tier again (e.g. to
+run untrusted, externally-sourced code), it has to be a new, explicit
+option (a config flag reintroducing `--network=none` for that call), not an
+assumption that `execute_code` already provides it.
+
+If you need egress control short of full isolation, the right fix is
+filtering at the Docker network layer (a custom bridge network with an
+outbound HTTP proxy whitelisting specific hosts — `pypi.org`/
+`files.pythonhosted.org` for pip, or a NAS's LAN address for
+`nas_download`), not restoring `--network=none` wholesale.
 
 Session containers can `pip install` but **not** `apt-get install` — the
 container runs as non-root user 65532 and has no `sudo` access. Python
@@ -376,6 +403,31 @@ The `/workspace` directory is the intended place for all session state: uploaded
 files, pip user-site packages, code-created files. It is world-writable inside
 the container (`chmod 777` applied at session creation for compatibility with
 pre-existing images).
+
+**Credential passthrough (`sandbox.passthrough_env`)**: containers otherwise
+get no environment variables beyond session containers' `HOME=/workspace` —
+there was no mechanism at all for a script to reach a credential from the
+orchestrator's own `.env` until `docker/scripts/nas_download` needed one
+(NAS username/password for Synology Download Station's API). Rather than
+hardcoding that one script's three variable names into argv construction,
+`sandbox.passthrough_env` in `config.yaml` is a generic, opt-in allowlist of
+variable *names*, read once from `SandboxConfig` and applied identically by
+both `internal/sandbox/argv.go`'s `runArgv` (ephemeral) and
+`internal/sessions/argv.go`'s `sessionRunArgv` (session, which takes a
+`SandboxConfig` alongside its own `SessionsConfig` for exactly this field).
+Each forwards every listed name it finds via `os.LookupEnv` as
+`docker run --env NAME=value`, skipping any name that isn't actually set (so
+a script sees "missing" rather than an empty string).
+
+This field used to be session-only, back when ephemeral containers ran with
+`--network=none` and a forwarded credential there would have been unusable.
+Once ephemeral gained network access (see "Network note" above), that
+reasoning no longer held, so the field moved to apply to both — meaning
+**any** `execute_code` snippet a model runs can now see and potentially
+exfiltrate whatever is listed here, not just deliberately-authored scripts
+like `nas_download`. Only list a variable here if you've accepted that
+every one-off ephemeral snippet, not just trusted baked-in scripts, can read
+it.
 
 ### Idle sweeper
 

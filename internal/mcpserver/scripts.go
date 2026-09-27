@@ -77,11 +77,11 @@ type scriptMeta struct {
 // Deliberately still baked into the image at build time
 // (sandbox.Dockerfile's `COPY docker/scripts/ /opt/scripts/`), not a
 // runtime-writable/bind-mounted directory: ephemeral execute_code
-// containers are --read-only and network-isolated, and session containers
-// run non-root — a mutable scripts directory would be a real change to
-// that immutability invariant (see CLAUDE.md's security posture table),
-// not just a file-layout change, for a "drop in a script without a
-// deploy" convenience that isn't needed yet.
+// containers are --read-only and both container types run non-root — a
+// mutable scripts directory would be a real change to that immutability
+// invariant (see CLAUDE.md's security posture table), not just a
+// file-layout change, for a "drop in a script without a deploy"
+// convenience that isn't needed yet.
 //
 // Returns an empty slice (never an error) if scriptsDir doesn't exist or
 // has no valid meta.json files — this must never prevent the server from

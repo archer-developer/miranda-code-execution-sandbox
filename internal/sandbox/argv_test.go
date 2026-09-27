@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -24,7 +25,6 @@ func TestRunArgv_IncludesHardeningFlags(t *testing.T) {
 		"--rm",
 		"--name cesbx-test",
 		"--pull=never",
-		"--network=none",
 		"--cpus " + cfg.CPULimit,
 		"--memory " + cfg.MemoryLimit,
 		"--memory-swap " + cfg.MemoryLimit,
@@ -40,6 +40,35 @@ func TestRunArgv_IncludesHardeningFlags(t *testing.T) {
 	} {
 		assert.Contains(t, joined, want, "missing hardening flag %q", want)
 	}
+}
+
+// TestRunArgv_NoNetworkIsolation pins the (deliberate) absence of
+// --network=none: ephemeral containers gained outbound network access so
+// baked-in scripts needing it (e.g. nas_download) don't require a session —
+// see CLAUDE.md's "Network note". This test exists so a future revert of
+// that decision is a conscious edit here, not a silent regression.
+func TestRunArgv_NoNetworkIsolation(t *testing.T) {
+	args, err := runArgv(testSandboxConfig(), "cesbx-test", LanguagePython)
+	require.NoError(t, err)
+	assert.NotContains(t, strings.Join(args, " "), "--network=none")
+}
+
+func TestRunArgv_ForwardsConfiguredPassthroughEnv(t *testing.T) {
+	t.Setenv("CESBX_TEST_FORWARDED", "secret-value")
+	// CESBX_TEST_UNSET_ON_HOST is deliberately never set — asserts a
+	// configured-but-absent name is skipped, not forwarded as NAME= (empty).
+	_, isSet := os.LookupEnv("CESBX_TEST_UNSET_ON_HOST")
+	require.False(t, isSet, "test precondition: this name must not already be set")
+
+	cfg := testSandboxConfig()
+	cfg.PassthroughEnv = []string{"CESBX_TEST_FORWARDED", "CESBX_TEST_UNSET_ON_HOST"}
+	args, err := runArgv(cfg, "cesbx-test", LanguagePython)
+	require.NoError(t, err)
+
+	assert.Contains(t, args, "CESBX_TEST_FORWARDED=secret-value")
+	joined := strings.Join(args, " ")
+	assert.NotContains(t, joined, "CESBX_TEST_UNSET_ON_HOST",
+		"a name with no value on the host must be skipped, not forwarded empty")
 }
 
 func TestRunArgv_PythonAndBashEntrypoints(t *testing.T) {

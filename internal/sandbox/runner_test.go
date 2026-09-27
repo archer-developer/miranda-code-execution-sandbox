@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,25 +114,31 @@ func TestRunner_Execute_TimeoutKillsContainer(t *testing.T) {
 	assert.Less(t, elapsed, 15*time.Second, "timeout should kill the container promptly, not wait for the 30s sleep")
 }
 
-func TestRunner_Execute_NetworkIsDisabled(t *testing.T) {
+// TestRunner_Execute_NetworkIsEnabled pins the (deliberate) presence of
+// outbound network access in ephemeral containers — see CLAUDE.md's
+// "Network note". This used to assert the opposite (--network=none); it was
+// flipped, not deleted, so a future revert of that decision is a conscious
+// edit here, not a silently-passing leftover assertion.
+//
+// Checks interface count via /proc/net/dev rather than actually reaching an
+// external host (mirrors internal/sessions/manager_test.go's
+// TestManager_Exec_NetworkEnabled): a network-disabled container only has
+// lo; a network-enabled one has eth0 or similar too. This keeps the test
+// from depending on real internet access being reachable from wherever
+// `go test` runs.
+func TestRunner_Execute_NetworkIsEnabled(t *testing.T) {
 	cfg := requireDockerSandbox(t)
 	r := NewRunner(cfg)
 
 	res, err := r.Execute(context.Background(), Request{
-		Language: LanguagePython,
-		Code: `
-import urllib.request
-try:
-    urllib.request.urlopen("http://example.com", timeout=5)
-    print("REACHED_NETWORK")
-except Exception as e:
-    print("BLOCKED:", type(e).__name__)
-`,
+		Language:       LanguageBash,
+		Code:           `grep -c ':' /proc/net/dev`,
 		TimeoutSeconds: 10,
 	})
 	require.NoError(t, err)
-	assert.Contains(t, res.Stdout, "BLOCKED")
-	assert.NotContains(t, res.Stdout, "REACHED_NETWORK")
+	assert.Equal(t, 0, res.ExitCode, "grep should find interface entries in /proc/net/dev")
+	count := strings.TrimSpace(res.Stdout)
+	assert.NotEqual(t, "1", count, "ephemeral container should have more than just loopback (network is enabled)")
 }
 
 func TestRunner_Execute_OutputTruncation(t *testing.T) {

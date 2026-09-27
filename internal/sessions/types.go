@@ -5,10 +5,10 @@
 // destroyed or until the idle sweeper kills them after IdleTimeout.
 //
 // Security posture vs. ephemeral containers (see CLAUDE.md):
-//   - Network is ENABLED (no --network=none) so pip install works inside the
-//     container. Ephemeral containers have no network as an exfiltration guard;
-//     session containers make that trade-off consciously in exchange for the
-//     ability to install packages.
+//   - Network is ENABLED (no --network=none), same as ephemeral containers
+//     now — both need it (sessions for pip install, ephemeral for scripts
+//     like nas_download) and neither is network-isolated anymore; see
+//     CLAUDE.md's "Network note" for the trade-off this represents.
 //   - Filesystem is WRITABLE (/workspace) — the whole point is durable state.
 //   - User (65532), cap-drop=ALL, no-new-privileges, memory/cpu/pids limits
 //     all carry over from the ephemeral posture.

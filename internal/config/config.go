@@ -96,6 +96,34 @@ type SandboxConfig struct {
 	MemoryLimit string `yaml:"memory_limit"`
 	CPULimit    string `yaml:"cpu_limit"`
 	PidsLimit   int    `yaml:"pids_limit"`
+	// PassthroughEnv names environment variables forwarded from the
+	// orchestrator's own process environment into every container this
+	// config applies to — both ephemeral execute_code containers
+	// (internal/sandbox/argv.go's runArgv) and session containers
+	// (internal/sessions/argv.go's sessionRunArgv, which takes a
+	// SandboxConfig alongside its own SessionsConfig for exactly this
+	// field). Forwarded as `--env NAME=value`; a name with no value in the
+	// orchestrator's own environment (os.LookupEnv reports not-set) is
+	// skipped rather than forwarded as an empty string, so a script can
+	// tell "credential missing" apart from "credential is empty".
+	//
+	// Lives on SandboxConfig, not a per-container-type config, because both
+	// container types now share the same trust model: both have full
+	// outbound network access (see below) and are meant to run scripts
+	// that authenticate to another LAN service (e.g.
+	// docker/scripts/nas_download, which reads NAS_URL/NAS_USERNAME/
+	// NAS_PASSWORD via os.environ) without the calling model ever seeing
+	// or typing the credential itself. This was session-only in an earlier
+	// version of this config, back when ephemeral containers ran with
+	// --network=none and a forwarded credential there would have been
+	// unusable — see the "Credential passthrough" and "Network note"
+	// sections of CLAUDE.md's "Session-scoped containers" section for the
+	// full history and the corresponding trade-off: every execute_code
+	// snippet a model runs, not just deliberately-authored scripts, can
+	// now see and exfiltrate any name listed here. Default: empty — no
+	// variable is forwarded unless a deployment's config.yaml opts in by
+	// name.
+	PassthroughEnv []string `yaml:"passthrough_env"`
 }
 
 // SessionsConfig controls the optional session-scoped container feature:

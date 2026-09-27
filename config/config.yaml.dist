@@ -59,6 +59,24 @@ sandbox:
   cpu_limit: "1"
   pids_limit: 128
 
+  # Environment variables forwarded from this process's own environment into
+  # EVERY container built from this config — both ephemeral execute_code
+  # and session containers (docker/sessions/argv.go's sessionRunArgv takes
+  # this same SandboxConfig for exactly this field) — as
+  # `docker run --env NAME=value`. For scripts that need to authenticate to
+  # another LAN service, e.g. docker/scripts/nas_download reads
+  # NAS_URL/NAS_USERNAME/NAS_PASSWORD via os.environ. A name not set in this
+  # process's environment (see .env) is silently skipped, not forwarded
+  # empty. Default: empty (nothing forwarded). Note: execute_code no longer
+  # runs with --network=none (see CLAUDE.md's "Network note"), so anything
+  # listed here is reachable — and any arbitrary snippet a model runs
+  # through execute_code can read it, not just deliberately-authored
+  # scripts like nas_download.
+  passthrough_env:
+    - "NAS_URL"
+    - "NAS_USERNAME"
+    - "NAS_PASSWORD"
+
 # Session-scoped containers: long-lived Docker workspaces that persist state
 # between multiple execute_in_session calls. Unlike execute_code (ephemeral,
 # network-disabled, read-only), session containers have network access (for

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
@@ -14,11 +15,16 @@ import (
 // session container. Key differences from sandbox/argv.go's runArgv:
 //
 //   - --detach instead of --rm: the container lives until Destroy is called.
-//   - No --network=none: network is enabled so the session can run pip install.
 //   - No --read-only: /workspace must be writable for uploaded files and
 //     pip install's --user layout under HOME=/workspace.
 //   - --env HOME=/workspace: makes pip install --user land in /workspace/.local,
 //     which is visible to subsequent python3 -B - invocations (no -I flag).
+//   - --env NAME=value for each name in sandboxCfg.PassthroughEnv that is
+//     actually set in the orchestrator's own environment — see
+//     PassthroughEnv's doc comment in internal/config/config.go for why
+//     this exists (scripts like nas_download authenticating to another LAN
+//     service) and why it's shared with ephemeral execute_code containers
+//     rather than session-only.
 //   - sleep infinity as the entrypoint: keeps the container alive until
 //     Destroy calls docker kill + docker rm.
 //
@@ -36,7 +42,7 @@ import (
 // PidsLimit are still shared with the ephemeral config since both container
 // types run the same runtime image and want the same process-count safety net.
 func sessionRunArgv(sessionsCfg config.SessionsConfig, sandboxCfg config.SandboxConfig, containerName string) []string {
-	return []string{
+	args := []string{
 		"run",
 		"--detach",
 		"--name", containerName,
@@ -52,12 +58,24 @@ func sessionRunArgv(sessionsCfg config.SessionsConfig, sandboxCfg config.Sandbox
 		// which is within the writable /workspace tree and on python3's default
 		// user-site path (visible without -I isolation).
 		"--env", "HOME=/workspace",
+	}
+	// Forward whichever env vars this deployment's config.yaml opted into via
+	// sandbox.passthrough_env — see PassthroughEnv's doc comment. A name
+	// with no value in the orchestrator's own environment is skipped rather
+	// than forwarded as NAME= (empty), so a script can distinguish "not
+	// configured on this host" from "configured as empty".
+	for _, name := range sandboxCfg.PassthroughEnv {
+		if value, ok := os.LookupEnv(name); ok {
+			args = append(args, "--env", name+"="+value)
+		}
+	}
+	return append(args,
 		"--ulimit", "nofile=1024:1024", // higher than ephemeral (256) for pip
 		"--ulimit", "nproc=128:128",
 		"--label", "managed-by=code-execution-sandbox-session",
 		sandboxCfg.Image,
 		"sleep", "infinity",
-	}
+	)
 }
 
 // sessionExecArgv builds the docker exec arguments for running one piece of

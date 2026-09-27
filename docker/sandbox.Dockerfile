@@ -21,6 +21,13 @@ FROM python:3.12-slim
 # faster-whisper for audio decoding; the font/fontconfig and Cairo/Pango/GDK
 # packages make common Python PDF stacks (for example HTML/CSS renderers and
 # ReportLab-style generators) work offline with Cyrillic-capable fonts.
+# tesseract-ocr (+ rus/eng trained data) is baked in for the same non-root
+# reason: the calling model has native vision and should read images itself
+# almost always, but for the rare fallback case (blurry/rotated/low-quality
+# photo it genuinely can't read), OCR needs to already be on disk — a
+# session's `apt-get install tesseract-ocr` would silently no-op under uid
+# 65532 with no sudo, which is exactly what happened before this was added
+# (see Miranda's CLAUDE.md agent-loop notes on the image-handling prompt).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bash \
@@ -38,6 +45,9 @@ RUN apt-get update \
         libpango-1.0-0 \
         libpangocairo-1.0-0 \
         shared-mime-info \
+        tesseract-ocr \
+        tesseract-ocr-rus \
+        tesseract-ocr-eng \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 
@@ -54,12 +64,16 @@ RUN apt-get update \
 # common PDF manipulation, and pillow covers image handling. jinja2 renders the
 # HTML templates baked-in scripts (e.g. medical_profile_pdf.py) feed to
 # weasyprint, for the same offline/non-root reasons as the rest of this list.
+# pytesseract is the thin wrapper around the tesseract-ocr binary installed
+# above — baking it in too means the OCR fallback path needs no per-session
+# `pip install`, just `import pytesseract`.
 RUN pip install --no-cache-dir \
     faster-whisper \
     reportlab \
     weasyprint \
     pypdf \
     pillow \
+    pytesseract \
     python-docx \
     openpyxl \
     jinja2

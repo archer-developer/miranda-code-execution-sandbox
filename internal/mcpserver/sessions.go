@@ -225,7 +225,7 @@ func uploadFileHandler(
 		if err != nil {
 			return nil, UploadFileOutput{}, fmt.Errorf("upload_file: %w", err)
 		}
-		defer os.RemoveAll(filepath.Dir(tempPath))
+		defer func() { _ = os.RemoveAll(filepath.Dir(tempPath)) }()
 
 		containerPath, err := mgr.Upload(ctx, in.SessionID, filename, tempPath)
 		if err != nil {
@@ -310,21 +310,21 @@ func fetchFileToTemp(ctx context.Context, fileURI string, maxSizeBytes int64) (t
 
 	out, err := os.Create(destPath)
 	if err != nil {
-		os.RemoveAll(tempDir)
+		_ = os.RemoveAll(tempDir)
 		return "", "", "", fmt.Errorf("create temp file: %w", err)
 	}
 	n, copyErr := io.Copy(out, io.LimitReader(resp.Body, maxSizeBytes+1))
 	closeErr := out.Close()
 	if copyErr != nil {
-		os.RemoveAll(tempDir)
+		_ = os.RemoveAll(tempDir)
 		return "", "", "", fmt.Errorf("download body of %s: %w", fileURI, copyErr)
 	}
 	if closeErr != nil {
-		os.RemoveAll(tempDir)
+		_ = os.RemoveAll(tempDir)
 		return "", "", "", fmt.Errorf("write temp file: %w", closeErr)
 	}
 	if n > maxSizeBytes {
-		os.RemoveAll(tempDir)
+		_ = os.RemoveAll(tempDir)
 		return "", "", "", fmt.Errorf(
 			"file at %s exceeds the %d-byte limit", fileURI, maxSizeBytes)
 	}
@@ -419,7 +419,7 @@ func downloadFileHandler(
 		// path out of this function — AdoptFile moves the file out on success,
 		// but leaves the (now-empty) temp dir behind either way, and leaves the
 		// file itself in place on its own error path.
-		defer os.RemoveAll(filepath.Dir(hostTempPath))
+		defer func() { _ = os.RemoveAll(filepath.Dir(hostTempPath)) }()
 
 		rec, err := downloadStager.AdoptFile(filepath.Base(in.Path), hostTempPath, "")
 		if err != nil {

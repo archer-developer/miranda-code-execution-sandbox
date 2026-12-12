@@ -183,7 +183,7 @@ func TestManager_Download_RoundTrip(t *testing.T) {
 	// Relative path, resolved against /workspace.
 	hostPath, err := m.Download(context.Background(), sess.ID, "output.txt", 1024*1024)
 	require.NoError(t, err)
-	defer os.RemoveAll(filepath.Dir(hostPath))
+	defer func() { _ = os.RemoveAll(filepath.Dir(hostPath)) }()
 
 	content, err := os.ReadFile(hostPath)
 	require.NoError(t, err)
@@ -204,7 +204,7 @@ func TestManager_Download_AbsolutePath(t *testing.T) {
 
 	hostPath, err := m.Download(context.Background(), sess.ID, "/workspace/abs.txt", 1024*1024)
 	require.NoError(t, err)
-	defer os.RemoveAll(filepath.Dir(hostPath))
+	defer func() { _ = os.RemoveAll(filepath.Dir(hostPath)) }()
 
 	content, err := os.ReadFile(hostPath)
 	require.NoError(t, err)
